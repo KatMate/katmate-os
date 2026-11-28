@@ -46,7 +46,9 @@ pub const SLOTS: [&str; 16] = [
 ];
 
 /// Never handed out: 05 holds `win_w1`'s leftovers, 06 the layer builder
-/// (`docs/PARAMETERS.md`, allocation map; ADR-043 §3).
+/// (`docs/PARAMETERS.md`, allocation map; ADR-043 §3). A reserved slot's
+/// owner is written only by [`Locked::hold`] and removed only by
+/// [`Locked::unhold`]; no instance ever claims, finds or releases one.
 pub const RESERVED_SLOTS: [&str; 2] = ["05", "06"];
 
 pub const LINK_ID_FIRST: u32 = 1000;
@@ -287,6 +289,14 @@ impl Locked<'_> {
             .iter()
             .filter_map(|(s, o)| o.as_ref().filter(|o| o.instance == instance).map(|o| (*s, o.clone())))
             .collect();
+        // Without this an instance named like a reserved slot's holder would
+        // be handed that slot by claim's Kept path (cu6 ruling Q4).
+        if let Some((s, o)) = mine.iter().find(|(s, _)| is_reserved(s)) {
+            return fail(format!(
+                "instance '{instance}' is named by the owner of reserved slot {s} (LINK_ID {}): a reserved slot is held with `slot hold`, never claimed, found or released for an instance",
+                o.link_id
+            ));
+        }
         match mine.len() {
             0 => Ok(None),
             1 => Ok(mine.into_iter().next()),
@@ -366,6 +376,57 @@ impl Locked<'_> {
         let path = self.slot_dir(slot).join(OWNER_FILE);
         fs::remove_file(&path).or_else(|e| io_fail("cannot remove", &path, e))?;
         Ok(Released::Removed { slot })
+    }
+
+    /// Writes the owner of a reserved slot, for a holder that is not an
+    /// instance (slot 06: the layer builder, ADR-043 §3). Refused for a
+    /// slot that is not reserved, a slot that has an owner, a name another
+    /// slot's owner carries, and a LINK_ID another owner carries. One build
+    /// at a time rests on the second refusal.
+    pub fn hold(&self, slot: &str, holder: &str, link_id: u32) -> Result<Owner> {
+        let slot = check_slot(slot)?;
+        if !is_reserved(slot) {
+            return fail(format!("slot {slot} is not reserved ({}); only a reserved slot is held", RESERVED_SLOTS.join(" ")));
+        }
+        check_name(holder)?;
+        let owners = self.owners()?;
+        for (s, o) in &owners {
+            let Some(o) = o else { continue };
+            if *s == slot {
+                return fail(format!("slot {slot} is held by {} with LINK_ID {}; not held for {holder}", o.instance, o.link_id));
+            }
+            if o.instance == holder {
+                return fail(format!("'{holder}' is already named by the owner of slot {s}"));
+            }
+            if o.link_id == link_id {
+                return fail(format!("LINK_ID {link_id} is carried by the owner of slot {s} ({})", o.instance));
+            }
+        }
+        let dir = self.slot_dir(slot);
+        if !fs::symlink_metadata(&dir).map(|m| m.is_dir()).unwrap_or(false) {
+            return fail(format!("{} is not a directory: the netVM unit creates all sixteen (ADR-035 §5)", dir.display()));
+        }
+        let owner = Owner { instance: holder.to_string(), link_id };
+        write_file(&dir.join(OWNER_FILE), &owner.text(), false)?;
+        Ok(owner)
+    }
+
+    /// Removes a reserved slot's owner, only if it is exactly `holder` with
+    /// `link_id`. An empty slot is refused too: the caller believed it held it.
+    pub fn unhold(&self, slot: &str, holder: &str, link_id: u32) -> Result<()> {
+        let slot = check_slot(slot)?;
+        if !is_reserved(slot) {
+            return fail(format!("slot {slot} is not reserved ({}); only a reserved slot is unheld", RESERVED_SLOTS.join(" ")));
+        }
+        check_name(holder)?;
+        match self.read(slot)? {
+            None => fail(format!("slot {slot} has no owner; nothing to release for {holder}")),
+            Some(o) if o.instance == holder && o.link_id == link_id => {
+                let path = self.slot_dir(slot).join(OWNER_FILE);
+                fs::remove_file(&path).or_else(|e| io_fail("cannot remove", &path, e))
+            }
+            Some(o) => fail(format!("slot {slot} is held by {} with LINK_ID {}, not {holder} with {link_id}; not released", o.instance, o.link_id)),
+        }
     }
 
     fn next_link_id(&self, in_use: &[u32]) -> Result<u32> {

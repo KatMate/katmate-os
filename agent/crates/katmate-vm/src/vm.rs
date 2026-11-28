@@ -11,6 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -38,6 +39,12 @@ pub struct Env {
     /// T4 helpers beside this binary (R155: never a build tree).
     pub lib: PathBuf,
     pub lock_timeout: Duration,
+    /// The builder's log root (cu6 ruling Q6).
+    pub builder_log: PathBuf,
+    /// How often `build` asks systemd whether the builder still runs.
+    pub poll: Duration,
+    /// Set when `build` should stop waiting (a signal, in the binary).
+    pub interrupted: &'static AtomicBool,
 }
 
 impl Env {
@@ -51,18 +58,21 @@ impl Env {
             bin: "/usr/bin".into(),
             lib: "/usr/lib/katmate".into(),
             lock_timeout: Duration::from_secs(90),
+            builder_log: "/var/log/katmate/builder".into(),
+            poll: Duration::from_secs(2),
+            interrupted: &crate::build::INTERRUPTED,
         }
     }
 
-    fn bin(&self, prog: &str) -> String {
+    pub(crate) fn bin(&self, prog: &str) -> String {
         self.bin.join(prog).to_string_lossy().into_owned()
     }
 
-    fn lib(&self, prog: &str) -> String {
+    pub(crate) fn lib(&self, prog: &str) -> String {
         self.lib.join(prog).to_string_lossy().into_owned()
     }
 
-    fn systemctl(&self) -> PathBuf {
+    pub(crate) fn systemctl(&self) -> PathBuf {
         self.bin.join("systemctl")
     }
 
@@ -198,14 +208,19 @@ impl Drop for SignalBlock {
 /// One journal line per outcome, `katmate-launch`'s form (cu4 H2 ruling 4),
 /// also on stdout: in a chroot there is no journal, and the installer's log
 /// must carry it (ruling after C6, 3). A failing logger fails nothing.
-fn journal(env: &Env, host: &dyn Host, line: &str) {
+pub(crate) fn journal(env: &Env, host: &dyn Host, line: &str) {
     log(line);
+    logger(env, host, line);
+}
+
+/// The journal line alone, for an outcome the caller prints itself.
+pub(crate) fn logger(env: &Env, host: &dyn Host, line: &str) {
     if let Err(e) = host.run(&[&env.bin("logger"), "-t", "katmate-vm", "--", line]) {
         eprintln!("[katmate-vm] WARNING: logger failed ({e}); this outcome is not in the journal");
     }
 }
 
-fn invoked_by() -> String {
+pub(crate) fn invoked_by() -> String {
     std::env::var("SUDO_USER").unwrap_or_else(|_| "<no SUDO_USER>".to_string())
 }
 

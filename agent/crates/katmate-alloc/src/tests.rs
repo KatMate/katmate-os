@@ -80,6 +80,84 @@ fn reserved_slots_never_handed_out() {
     assert!(l.read("06").unwrap().is_some());
 }
 
+/// cu6 ruling Q4: an instance named like slot 06's holder is not handed
+/// slot 06 by claim's Kept path, and find and release do not reach it.
+#[test]
+fn claim_never_returns_a_reserved_slot() {
+    let f = Fixture::new();
+    f.put_owner("06", "builder_cu6a", 206);
+    let pool = f.pool();
+    let l = pool.lock().unwrap();
+    let e = l.claim("builder_cu6a", &live).unwrap_err();
+    assert!(e.0.contains("reserved slot 06"), "{e}");
+    let e = l.find("builder_cu6a").unwrap_err();
+    assert!(e.0.contains("reserved slot 06"), "{e}");
+    let e = l.release("builder_cu6a", 206).unwrap_err();
+    assert!(e.0.contains("reserved slot 06"), "{e}");
+    assert_eq!(l.read("06").unwrap(), Some(Owner { instance: "builder_cu6a".into(), link_id: 206 }));
+    assert_eq!(claimed(l.claim("app_web", &live).unwrap()).0, "00");
+}
+
+#[test]
+fn hold_is_for_a_free_reserved_slot_only() {
+    let f = Fixture::new();
+    let pool = f.pool();
+    let l = pool.lock().unwrap();
+    for s in ["00", "07", "0f"] {
+        let e = l.hold(s, "builder_cu6a", 206).unwrap_err();
+        assert!(e.0.contains("not reserved"), "{e}");
+    }
+    assert!(l.hold("10", "builder_cu6a", 206).is_err());
+    assert!(l.hold("06", "Builder", 206).is_err());
+    let o = l.hold("06", "builder_cu6a", 206).unwrap();
+    assert_eq!(o, Owner { instance: "builder_cu6a".into(), link_id: 206 });
+    assert_eq!(fs::read_to_string(f.owner_path("06")).unwrap(), "KATMATE_OWNER_VERSION=1\nINSTANCE=builder_cu6a\nLINK_ID=206\n");
+    assert_eq!(fs::metadata(f.owner_path("06")).unwrap().mode() & 0o7777, 0o644);
+    // One build at a time: a held slot is not held again, by another or by
+    // the same holder.
+    for who in ["builder_cu6e", "builder_cu6a"] {
+        let e = l.hold("06", who, 206).unwrap_err();
+        assert!(e.0.contains("held by builder_cu6a with LINK_ID 206"), "{e}");
+    }
+    assert_eq!(l.read("06").unwrap().unwrap().instance, "builder_cu6a");
+    // The held slot does not move the LINK_ID counter or the pool.
+    let (slot, owner) = claimed(l.claim("app_web", &live).unwrap());
+    assert_eq!((slot, owner.link_id), ("00", LINK_ID_FIRST));
+}
+
+#[test]
+fn hold_refuses_a_name_or_link_id_already_in_the_pool() {
+    let f = Fixture::new();
+    f.put_owner("00", "app_web", 1000);
+    let pool = f.pool();
+    let l = pool.lock().unwrap();
+    let e = l.hold("06", "app_web", 206).unwrap_err();
+    assert!(e.0.contains("already named by the owner of slot 00"), "{e}");
+    let e = l.hold("06", "builder_cu6a", 1000).unwrap_err();
+    assert!(e.0.contains("LINK_ID 1000 is carried by the owner of slot 00"), "{e}");
+    assert!(l.read("06").unwrap().is_none());
+}
+
+#[test]
+fn unhold_releases_only_the_exact_holder() {
+    let f = Fixture::new();
+    let pool = f.pool();
+    let l = pool.lock().unwrap();
+    let e = l.unhold("06", "builder_cu6a", 206).unwrap_err();
+    assert!(e.0.contains("has no owner"), "{e}");
+    l.hold("06", "builder_cu6a", 206).unwrap();
+    for (who, id) in [("builder_cu6e", 206), ("builder_cu6a", 207)] {
+        let e = l.unhold("06", who, id).unwrap_err();
+        assert!(e.0.contains("not released"), "{e}");
+        assert!(l.read("06").unwrap().is_some());
+    }
+    let e = l.unhold("07", "builder_cu6a", 206).unwrap_err();
+    assert!(e.0.contains("not reserved"), "{e}");
+    l.unhold("06", "builder_cu6a", 206).unwrap();
+    assert!(l.read("06").unwrap().is_none());
+    assert!(!f.owner_path("06").exists());
+}
+
 #[test]
 fn own_owner_is_kept() {
     let f = Fixture::new();

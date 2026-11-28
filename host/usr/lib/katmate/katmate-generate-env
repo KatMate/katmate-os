@@ -39,6 +39,9 @@ source /usr/lib/katmate/katmate-lib.sh
 # image never learns the layout (ADR-038 §3, R65), and katmate-launch asks
 # --faces for the NETCFG ADD it issues before the unit's start.
 SLOTS=(00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f)
+# katmate-alloc's RESERVED_SLOTS (agent/crates/katmate-alloc/src/lib.rs),
+# held for what is not an instance (06: the layer builder); change both.
+RESERVED_SLOTS=(05 06)
 slot_guest_addr() { printf '10.100.1.%d' "$(( 16 + 16#$1 ))"; }
 slot_mac()        { printf '52:54:01:00:00:%s' "$1"; }
 
@@ -404,6 +407,10 @@ if [[ "$DERIVED" == app-routed ]]; then
             || km_die "$owner: LINK_ID=$owner_link_id is above 4294967295, the u32 range (ADR-037 R78)"
 
         if [[ "$owner_instance" == "$INSTANCE" ]]; then
+            # A reserved slot is never an instance's, even when its holder's
+            # name matches (cu6 ruling 3, as katmate-alloc's claim and find).
+            [[ " ${RESERVED_SLOTS[*]} " != *" $kk "* ]] \
+                || km_die "instance '$INSTANCE' is named by the owner of reserved slot $kk ($owner, LINK_ID $owner_link_id). A reserved slot is held with katmate-alloc slot hold for what is not an instance, and is never an instance's; refusing."
             mine+=("$kk")
         fi
     done

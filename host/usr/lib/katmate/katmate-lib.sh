@@ -250,6 +250,11 @@ km_manifest_parse() {
     KM_MF_PACKAGES=() KM_MF_RUN=()
     [[ -f "$file" && -r "$file" ]] \
         || km_die "$file is not a readable regular file"
+    # bash's read drops a NUL byte silently, so the parsed manifest and its
+    # bytes would differ, and with them MANIFEST_SHA256's two computations
+    # (cu6 ruling). Every other byte stays allowed.
+    [[ "$(LC_ALL=C tr -cd '\000' <"$file" | LC_ALL=C wc -c)" == 0 ]] \
+        || km_die "$file contains a NUL byte: a manifest is text, and the reader would drop it silently"
 
     while IFS= read -r line || [[ -n "$line" ]]; do
         lineno=$(( lineno + 1 ))
@@ -319,6 +324,25 @@ km_manifest_read() {
     else
         km_die "no manifest for layer '$name': neither $f3 nor ${f1:-<no T1 tier>} exists"
     fi
+}
+
+# km_manifest_canonical: the canonical bytes of the parsed manifest, the
+# identity MANIFEST_SHA256 hashes (cu6 ruling Q5), on stdout. Three lines in
+# this key order, each ending in LF, list entries in the manifest's order
+# joined by one space, nothing else:
+#   kind=<kind>
+#   packages=<p1> <p2> …
+#   run=<r1> …
+# For any file km_manifest_parse accepts, the same bytes come from the file
+# with coreutils alone, the whole pipeline under LC_ALL=C (no entry can hold
+# '#', a quote, a bracket, a comma or whitespace, there are exactly three keys,
+# and no NUL byte):
+#   export LC_ALL=C
+#   cut -d'#' -f1 FILE | tr -d '[:blank:]\r\v\f"' | tr -d '\133\135' \
+#     | tr ',' ' ' | sort | tail -n 3
+km_manifest_canonical() {
+    local IFS=' '
+    printf 'kind=%s\npackages=%s\nrun=%s\n' "$KM_MF_KIND" "${KM_MF_PACKAGES[*]}" "${KM_MF_RUN[*]}"
 }
 
 # --- T2: <image>.meta --------------------------------------------------------

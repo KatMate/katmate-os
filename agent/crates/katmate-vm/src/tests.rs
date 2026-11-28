@@ -4,6 +4,7 @@
 //! `katmate-generate-menu` beside them with three layer metas, a stub
 //! `systemctl`, and a recording [`Fake`] host for LVM, mkfs, mount and qemu-img.
 
+use crate::build;
 use crate::host::{reason, Host, RealHost};
 use crate::t1::{self, Props};
 use crate::vm::{self, CreateOpts, Env};
@@ -74,6 +75,9 @@ impl Fixture {
             bin: root.join("bin"),
             lib: root.join("lib"),
             lock_timeout: Duration::from_millis(300),
+            builder_log: root.join("log/builder"),
+            poll: Duration::from_millis(5),
+            interrupted: Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false))),
         };
         Fixture { root, env }
     }
@@ -119,6 +123,11 @@ struct Fake {
     hups_seen_at_raise: RefCell<Option<usize>>,
     /// What `lvs -o lv_size` answers for the pool.
     pool_size: String,
+    /// `katmate-builder-prepare --check`, `systemctl start` and the unit's
+    /// `InvocationID` (build).
+    prepare_check: Result<String, String>,
+    start: Result<String, String>,
+    invocation: String,
 }
 
 static HUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -143,6 +152,9 @@ impl Fake {
             hups_seen_at_raise: RefCell::new(None),
             // MINIS's vm_pool, 700 GiB (hs1 A.2).
             pool_size: "  751619276800\n".into(),
+            prepare_check: Ok("[katmate-builder-prepare] layer 'cu6a': may be built\n".into()),
+            start: Ok(String::new()),
+            invocation: "0123456789abcdef0123456789abcdef".into(),
         }
     }
 
@@ -174,6 +186,9 @@ impl Host for Fake {
                 _ => RealHost.run(argv),
             },
             "katmate-check-image" => self.check_image.clone(),
+            "katmate-builder-prepare" => self.prepare_check.clone(),
+            "systemctl" if argv[1] == "start" => self.start.clone(),
+            "systemctl" if argv[1] == "show" => Ok(format!("{}\n", self.invocation)),
             "katmate-generate-menu" => RealHost.run(argv),
             "lvs" if argv.contains(&"vg_name,lv_name") => Ok(self.lvs.borrow().iter().map(|l| format!("  {l}\n")).collect()),
             "lvs" if argv.contains(&"lv_size") => Ok(self.pool_size.clone()),
@@ -1282,4 +1297,213 @@ fn the_live_path_is_never_missing_during_a_swap() {
     stop.store(true, Ordering::Relaxed);
     let (looks, missing) = reader.join().unwrap();
     assert!(looks > 1000 && missing == 0, "looks {looks}, missing {missing}");
+}
+
+// --- build (cu6) ----------------------------------------------------------------
+
+const UNIT_CU6A: &str = "katmate-builder@cu6a.service";
+const ID: &str = "0123456789abcdef0123456789abcdef";
+
+impl Fixture {
+    /// `systemctl is-active <unit>` answers the lines of units/<unit> in turn,
+    /// the last one for good; no file is `inactive`.
+    fn queue_systemctl(&self, unit: &str, states: &[&str]) {
+        let units = self.root.join("units");
+        exe(
+            &self.root.join("bin/systemctl"),
+            &format!(
+                "#!/bin/sh\nq='{}'/\"$2\"\n[ -f \"$q\" ] || {{ echo inactive; exit 3; }}\nfirst=$(head -n1 \"$q\")\n\
+                 if [ \"$(wc -l <\"$q\")\" -gt 1 ]; then tail -n +2 \"$q\" >\"$q.new\" && mv \"$q.new\" \"$q\"; fi\necho \"$first\"\n",
+                units.display()
+            ),
+        );
+        fs::write(units.join(unit), states.iter().map(|s| format!("{s}\n")).collect::<String>()).unwrap();
+    }
+
+    /// What the unit's preparation and finish leave: the per-run record and,
+    /// if given, the result. Answers the log directory.
+    fn builder_run(&self, layer: &str, id: &str, result: Option<&str>) -> PathBuf {
+        let log = self.env.builder_log.join(layer).join("20261128T120000Z");
+        fs::create_dir_all(&log).unwrap();
+        let st = self.env.run_dir.join("builder").join(layer);
+        fs::create_dir_all(&st).unwrap();
+        fs::write(st.join("state"), format!("INVOCATION_ID={id}\nLOG_DIR={}\nHELD=builder_{layer} 206\n", log.display())).unwrap();
+        if let Some(r) = result {
+            fs::write(log.join("result"), r).unwrap();
+        }
+        log
+    }
+}
+
+fn cu6a_host() -> Fake {
+    Fake { check_image: Ok("[katmate-check-image] layer 'cu6a' OK\nAPP_LV=vg0/vm_app_cu6a\n".into()), ..Fake::new() }
+}
+
+#[test]
+fn build_refused_by_the_check_starts_nothing() {
+    let f = Fixture::new();
+    let h = Fake {
+        prepare_check: Err("katmate-builder-prepare --check web exited 1: [katmate-builder-prepare] FATAL: vg0/vm_app_web exists already. Rebuilding a layer is open problem #71.".into()),
+        ..Fake::new()
+    };
+    let e = build::build(&f.env, &h, "web").unwrap_err();
+    assert!(e.starts_with("build web: refused: ") && e.contains("open problem #71"), "{e}");
+    assert_eq!(h.calls().len(), 2, "{:?}", h.calls());
+    assert_eq!(h.calls()[0], "katmate-builder-prepare --check web");
+    assert!(h.calls()[1].starts_with("logger -t katmate-vm -- build web: refused: "), "{:?}", h.calls());
+    assert!(!h.called("systemctl"));
+}
+
+#[test]
+fn build_refused_while_its_unit_runs() {
+    let f = Fixture::new();
+    for st in ["activating", "active", "deactivating"] {
+        f.queue_systemctl(UNIT_CU6A, &[st]);
+        let h = cu6a_host();
+        let e = build::build(&f.env, &h, "cu6a").unwrap_err();
+        assert!(e.contains(&format!("refused: {UNIT_CU6A} is {st}")) && e.contains("journalctl -fu"), "{e}");
+        assert!(!h.called("systemctl"), "{:?}", h.calls());
+    }
+}
+
+#[test]
+fn build_ok_needs_the_result_and_both_layer_checks() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "active", "deactivating", "inactive"]);
+    let log = f.builder_run("cu6a", ID, Some("OK\n"));
+    let h = cu6a_host();
+    let line = build::build(&f.env, &h, "cu6a").unwrap();
+    let meta = f.env.t2.join("app-cu6a.meta");
+    assert!(line.starts_with(&format!("build cu6a: OK, vg0/vm_app_cu6a frozen, meta {}, ", meta.display())), "{line}");
+    assert!(line.ends_with(&format!("; log {}", log.display())), "{line}");
+    let calls: Vec<String> = h.calls().into_iter().filter(|c| !c.starts_with("logger")).collect();
+    assert_eq!(
+        calls,
+        [
+            "katmate-builder-prepare --check cu6a".to_string(),
+            format!("systemctl start {UNIT_CU6A}"),
+            format!("systemctl show -p InvocationID --value {UNIT_CU6A}"),
+            "katmate-check-image --layer cu6a".to_string(),
+            "katmate-activate-lvs --layer cu6a".to_string(),
+        ]
+    );
+    assert!(h.calls().last().unwrap().starts_with("logger -t katmate-vm -- build cu6a: OK"), "{:?}", h.calls());
+}
+
+#[test]
+fn build_ok_with_warnings_says_so() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "inactive"]);
+    f.builder_run("cu6a", ID, Some("OK\nWARNING NETCFG REMOVE 206 to CID 3 failed: timeout\n"));
+    let line = build::build(&f.env, &cu6a_host(), "cu6a").unwrap();
+    assert!(line.contains("; warnings: NETCFG REMOVE 206 to CID 3 failed: timeout; log "), "{line}");
+}
+
+#[test]
+fn build_ok_result_is_not_enough_when_a_layer_check_refuses() {
+    let f = Fixture::new();
+    for (fail_on, what) in [("katmate-check-image", "the layer check refused"), ("katmate-activate-lvs", "not active and frozen")] {
+        f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "inactive"]);
+        f.builder_run("cu6a", ID, Some("OK\n"));
+        let h = Fake {
+            check_image: if fail_on == "katmate-check-image" { Err("katmate-check-image --layer cu6a exited 1: no meta".into()) } else { cu6a_host().check_image },
+            fail_on: (fail_on == "katmate-activate-lvs").then(|| "katmate-activate-lvs".to_string()),
+            ..Fake::new()
+        };
+        let e = build::build(&f.env, &h, "cu6a").unwrap_err();
+        assert!(e.starts_with("build cu6a: FAILED: the build reported OK, but ") && e.contains(what), "{e}");
+    }
+}
+
+#[test]
+fn build_failed_result_is_the_outcome() {
+    let f = Fixture::new();
+    f.queue_systemctl("katmate-builder@cu6b.service", &["inactive", "active", "failed"]);
+    let log = f.builder_run("cu6b", ID, Some("FAIL the console reports KMB-RESULT FAIL apt-install 100\n"));
+    let h = cu6a_host();
+    let e = build::build(&f.env, &h, "cu6b").unwrap_err();
+    assert_eq!(e, format!("build cu6b: FAILED: the console reports KMB-RESULT FAIL apt-install 100; log {}", log.display()));
+    assert!(!h.called("katmate-check-image") && !h.called("katmate-activate-lvs"));
+}
+
+/// C5's second build: the unit's start fails at the preparation's hold, and
+/// the outcome is the finish's record of that refusal.
+#[test]
+fn build_refused_at_preparation_reports_the_recorded_reason() {
+    let f = Fixture::new();
+    f.queue_systemctl("katmate-builder@cu6e.service", &["inactive", "deactivating", "failed"]);
+    let reason = "refused at preparation: slot 06 of netvm not held for builder_cu6e: slot 06 is held by builder_cu6d with LINK_ID 206; not held for builder_cu6e. One build runs at a time.";
+    let log = f.builder_run("cu6e", ID, Some(&format!("FAIL {reason}\n")));
+    let h = Fake { start: Err("systemctl start katmate-builder@cu6e.service exited 1: Job for katmate-builder@cu6e.service failed".into()), ..Fake::new() };
+    let e = build::build(&f.env, &h, "cu6e").unwrap_err();
+    assert_eq!(e, format!("build cu6e: FAILED: {reason}; log {}", log.display()));
+}
+
+#[test]
+fn build_refused_before_any_record_names_the_journal() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "failed"]);
+    let h = Fake { start: Err("systemctl start katmate-builder@cu6a.service exited 1: Job failed".into()), ..Fake::new() };
+    let e = build::build(&f.env, &h, "cu6a").unwrap_err();
+    assert!(e.starts_with("build cu6a: FAILED before the build was recorded: systemctl start") && e.ends_with(&format!("see journalctl -u {UNIT_CU6A}")), "{e}");
+}
+
+#[test]
+fn build_refuses_a_record_of_another_invocation() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "inactive"]);
+    f.builder_run("cu6a", "ffffffffffffffffffffffffffffffff", Some("OK\n"));
+    let h = cu6a_host();
+    let e = build::build(&f.env, &h, "cu6a").unwrap_err();
+    assert!(e.contains("names invocation 'ffffffffffffffffffffffffffffffff', the unit's is '0123456789abcdef0123456789abcdef'"), "{e}");
+    assert!(!h.called("katmate-check-image"));
+}
+
+#[test]
+fn build_refuses_a_log_directory_outside_its_root() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "inactive"]);
+    f.builder_run("cu6a", ID, Some("OK\n"));
+    let st = f.env.run_dir.join("builder/cu6a/state");
+    fs::write(&st, format!("INVOCATION_ID={ID}\nLOG_DIR=/tmp/elsewhere\n")).unwrap();
+    let e = build::build(&f.env, &cu6a_host(), "cu6a").unwrap_err();
+    assert!(e.contains("names the log directory '/tmp/elsewhere', not one under"), "{e}");
+}
+
+#[test]
+fn build_without_a_result_is_a_failure() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "inactive"]);
+    let log = f.builder_run("cu6a", ID, None);
+    let e = build::build(&f.env, &cu6a_host(), "cu6a").unwrap_err();
+    assert_eq!(e, format!("build cu6a: FAILED: {} was not written, so the finish did not complete; log {}", log.join("result").display(), log.display()));
+}
+
+/// Ruling on the plan: an interrupt does not stop the build; the command
+/// says where it runs and how to follow and stop it.
+#[test]
+fn build_interrupted_leaves_the_unit_running() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active"]);
+    let log = f.builder_run("cu6a", ID, None);
+    f.env.interrupted.store(true, Ordering::SeqCst);
+    let h = cu6a_host();
+    let e = build::build(&f.env, &h, "cu6a").unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "build cu6a: interrupted; the build goes on in {UNIT_CU6A}: follow it with 'journalctl -fu {UNIT_CU6A}', stop it with 'systemctl stop {UNIT_CU6A}' (its cleanup runs either way); log {}",
+            log.display()
+        )
+    );
+    assert!(!h.called("systemctl stop"), "{:?}", h.calls());
+}
+
+#[test]
+fn build_gives_up_on_an_unreadable_unit_state() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "garbage"]);
+    f.builder_run("cu6a", ID, None);
+    let e = build::build(&f.env, &cu6a_host(), "cu6a").unwrap_err();
+    assert!(e.contains("systemctl is-active answers 'garbage'"), "{e}");
 }

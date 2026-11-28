@@ -1,0 +1,268 @@
+#!/usr/bin/env bash
+# katmate-builder-prepare — the layer builder's preparation (ADR-043 §1, §3)
+#
+# T4 (ADR-032 §2; its write limit widened for the builder's helpers, cu6
+# ruling Q1). Runs as uid 0.
+#
+# Usage: katmate-builder-prepare <layer>           ExecStartPre=+ of
+#                                                  katmate-builder@<layer>
+#        katmate-builder-prepare --check <layer>   the refusals alone, writing
+#                                                  nothing (katmate-vm build)
+#
+# Write set (ruling Q1), and nothing else: the snapshot vm_app_<layer> of this
+# build, the build log directory /var/log/katmate/builder/<layer>/<stamp>/,
+# and /run/katmate/: the builder's state in /run/katmate/builder/<layer>/ and
+# slot 06's owner, through `katmate-alloc slot hold`. It writes no T1, no meta,
+# no other LV, and derives no profile. The foundation is activated
+# (`lvchange -K -ay`, as before every boot), never written.
+#
+# The order is ruling R2's: manifest, data disk, slot 06, snapshot, NETCFG.
+# Each step that leaves something behind is recorded in the state file only
+# after it succeeded, and katmate-builder-finish undoes only what is recorded
+# under this unit invocation (ruling D3). A refusal is recorded too, for the
+# outcome line.
+#
+# Exit: 0 prepared (or --check passed), 1 refused, 2 usage.
+
+set -euo pipefail
+export PATH=/usr/bin LC_ALL=C
+umask 077
+
+# KM_PROG is the diagnostic prefix; it is read by katmate-lib.sh after the
+# source below, which shellcheck cannot see across an absolute path.
+# shellcheck disable=SC2034
+KM_PROG="katmate-builder-prepare"
+# shellcheck source=host/usr/lib/katmate/katmate-lib.sh
+source /usr/lib/katmate/katmate-lib.sh
+
+# The builder's link: slot 06 of netVM `netvm`, LINK_ID 206 (docs/PARAMETERS.md,
+# allocation map). The address and netVM's slot MAC come from the generator.
+NETVM=netvm
+SLOT=06
+LINK_ID=206
+NETCFG_METRIC=100
+LIB=/usr/lib/katmate
+ALLOC=$LIB/katmate-alloc
+PING_CLIENT=$LIB/ping-client
+GENERATE_ENV=$LIB/katmate-generate-env
+GUEST_SRC=$LIB/layer-builder/guest.sh
+LOG_ROOT=/var/log/katmate/builder
+DATA_VERSION=2
+
+USAGE="katmate-builder-prepare <layer> | --check <layer>"
+CHECK_ONLY=""
+case "${1-}" in
+--check) (( $# == 2 )) || km_usage "$USAGE"; CHECK_ONLY=1; LAYER="$2" ;;
+-*|"")   km_usage "$USAGE" ;;
+*)       (( $# == 1 )) || km_usage "$USAGE"; LAYER="$1" ;;
+esac
+
+(( EUID == 0 )) \
+    || km_die "must run as uid 0: it reads LVM and writes the snapshot and slot 06 (ExecStartPre=+)"
+# Checked before the name reaches any path, including the state removal below.
+[[ "$LAYER" =~ $KM_LAYER_NAME_RE ]] \
+    || km_die "layer name '$LAYER' does not match $KM_LAYER_NAME_RE"
+
+HOLDER="builder_$LAYER"
+STATE=""
+
+# --- the refusals, shared with --check ----------------------------------------
+# lv_names <vg>: every LV name in the VG, or a refusal; an absent LV is told
+# apart from an lvs that failed.
+lv_names() {
+    lvs --noheadings -o lv_name "$1" | tr -d ' ' \
+        || km_die "lvs $1 failed; whether the target exists cannot be answered"
+}
+
+checks() {
+    km_manifest_read "$LAYER" "$KM_LAYER_T3_DIR" "$KM_LAYER_T1_DIR"
+    km_log "manifest $KM_MF_FILE ($KM_MF_TIER): kind=$KM_MF_KIND, ${#KM_MF_PACKAGES[@]} packages, run: ${KM_MF_RUN[*]}"
+
+    FMETA="$KM_STATE_DIR/foundation.meta"
+    km_meta_open "$FMETA"
+    FOUNDATION_LV="$(km_meta_require "$FMETA" FOUNDATION_LV)" || exit 1
+    BASE_BUILT="$(km_meta_require "$FMETA" BUILD_DATE)" || exit 1
+    KERNEL_VERSION="$(km_meta_require "$FMETA" KERNEL_VERSION)" || exit 1
+    [[ "$FOUNDATION_LV" =~ ^[A-Za-z0-9_.+-]+/[A-Za-z0-9_.+-]+$ ]] \
+        || km_die "$FMETA: FOUNDATION_LV='$FOUNDATION_LV' is not vg/lv"
+    VG="${FOUNDATION_LV%%/*}"
+    TARGET_LV="vm_app_$LAYER"
+    APP_META="$KM_STATE_DIR/app-$LAYER.meta"
+
+    # A rebuild is not this command's (#71).
+    [[ ! -e "$APP_META" && ! -L "$APP_META" ]] \
+        || km_die "layer '$LAYER' has a meta already: $APP_META. Rebuilding a layer is open problem #71."
+    local names
+    names="$(lv_names "$VG")" || exit 1
+    grep -qxF "${FOUNDATION_LV#*/}" <<<"$names" \
+        || km_die "the foundation $FOUNDATION_LV named by $FMETA does not exist"
+    if grep -qxF "$TARGET_LV" <<<"$names"; then
+        km_die "$VG/$TARGET_LV exists already. Rebuilding a layer is open problem #71."
+    fi
+}
+
+if [[ -n "$CHECK_ONLY" ]]; then
+    checks
+    km_log "layer '$LAYER': may be built ($KM_MF_TIER, $VG/$TARGET_LV absent, no meta)"
+    exit 0
+fi
+
+# --- the run's record ------------------------------------------------------------
+# systemd gives every invocation its own id; finish acts only on a record
+# carrying its own.
+[[ "${INVOCATION_ID-}" =~ ^[0-9a-f]{32}$ ]] \
+    || km_die "INVOCATION_ID='${INVOCATION_ID-}' is not a systemd invocation id: this runs from katmate-builder@$LAYER.service only"
+
+km_run_subdir builder 0700 >/dev/null
+STATE="$KM_RUN_DIR/builder/$LAYER"
+rm -rf -- "$STATE"
+install -d -m 0700 "$STATE"
+REC="$STATE/state"
+rec() { printf '%s=%s\n' "$1" "$2" >>"$REC"; }
+rec INVOCATION_ID "$INVOCATION_ID"
+
+# From here a refusal is recorded for katmate-builder-finish's outcome line.
+km_die() {
+    local m="${*//$'\n'/ }"
+    printf '[%s] FATAL: %s\n' "$KM_PROG" "$m" >&2
+    printf '%s\n' "$m" >"$STATE/refusal"
+    exit 1
+}
+
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+LOG="$LOG_ROOT/$LAYER/$STAMP"
+install -d -m 0700 /var/log/katmate "$LOG_ROOT" "$LOG_ROOT/$LAYER"
+mkdir -m 0700 -- "$LOG" || km_die "cannot create the build log directory $LOG"
+rec LOG_DIR "$LOG"
+mark() { printf '%s %s\n' "$1" "$(date +%s%3N)" >>"$LOG/times.txt"; }
+mark prep-start
+km_log "build of layer '$LAYER', invocation $INVOCATION_ID, log $LOG"
+
+checks
+
+KERNEL="$KM_KERNELS_DIR/vmlinuz-katmate-microvm-amd64-$KERNEL_VERSION"
+[[ -f "$KERNEL" && -r "$KERNEL" ]] || km_die "kernel not readable: $KERNEL"
+for x in "$ALLOC" "$PING_CLIENT" "$GENERATE_ENV"; do
+    [[ -x "$x" ]] || km_die "$x is not executable"
+done
+[[ -f "$GUEST_SRC" && ! -L "$GUEST_SRC" ]] || km_die "builder program not a regular file: $GUEST_SRC"
+st="$(stat -c '%u %a' -- "$GUEST_SRC")"
+[[ "$st" =~ ^0\ [0-7]*[0-7][0145][0145]$ ]] \
+    || km_die "$GUEST_SRC is '$st' (uid, mode): it must be root's and not group- or world-writable, as it runs as the builder's PID 1"
+
+km_t1_read "$NETVM"
+[[ "$(km_t1_require class)" == sys ]] || km_die "$KM_T1_FILE: netVM '$NETVM' is not class = sys"
+NETVM_CID="$(km_t1_require cid)" || exit 1
+[[ "$NETVM_CID" =~ ^[0-9]+$ ]] || km_die "$KM_T1_FILE: cid='$NETVM_CID' is not an integer"
+ns="$(systemctl is-active "katmate-sys-driver@$NETVM.service" || true)"
+[[ "$ns" == active ]] || km_die "netVM '$NETVM' is '$ns', not active: the builder reaches the mirror through it"
+SLOT_DIR="$KM_RUN_DIR/link/$NETVM/$SLOT"
+[[ -d "$SLOT_DIR" && ! -L "$SLOT_DIR" && -S "$SLOT_DIR/netvm" ]] || km_die "$SLOT_DIR/netvm is absent"
+
+# --- the disks ------------------------------------------------------------------
+# vdc: the program, newline-padded to whole sectors so QEMU exposes every byte
+# and bash never meets a NUL.
+CODE_IMG="$STATE/code.img"
+cp -- "$GUEST_SRC" "$CODE_IMG"
+[[ "$(tr -cd '\000' <"$CODE_IMG" | wc -c)" == 0 ]] || km_die "$GUEST_SRC contains a NUL byte"
+size="$(stat -c %s "$CODE_IMG")"
+head -c $(( (512 - size % 512) % 512 )) /dev/zero | tr '\0' '\n' >>"$CODE_IMG"
+
+# vdd: ustar on katmate-build-cfgdisk's pattern (ADR-037 R33, R35): members
+# written from what was parsed, pinned headers, read back.
+DATA_IMG="$STATE/data.img"
+CANON_BYTES="$(km_manifest_canonical; printf x)"
+CANON_BYTES="${CANON_BYTES%x}"
+declare -A CANON=([VERSION]="$DATA_VERSION"$'\n' [manifest]="$CANON_BYTES")
+MEMBERS=(VERSION manifest)
+STAGE="$(mktemp -d "$STATE/.stage.XXXXXX")"
+for m in "${MEMBERS[@]}"; do printf '%s' "${CANON[$m]}" >"$STAGE/$m"; done
+tar --format=ustar --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=0644 \
+    -C "$STAGE" -cf "$DATA_IMG" "${MEMBERS[@]}" \
+    || km_die "tar failed to build $DATA_IMG"
+rm -rf -- "$STAGE"
+mapfile -t listed < <(tar -tf "$DATA_IMG")
+[[ "${listed[*]}" == "${MEMBERS[*]}" ]] || km_die "$DATA_IMG lists '${listed[*]}', expected '${MEMBERS[*]}'"
+for m in "${MEMBERS[@]}"; do
+    cmp -s <(tar -xOf "$DATA_IMG" "$m") <(printf '%s' "${CANON[$m]}") \
+        || km_die "$DATA_IMG: member '$m' differs from the canonical bytes"
+done
+chmod 0444 "$CODE_IMG" "$DATA_IMG"
+MANIFEST_SHA256="$(printf '%s' "$CANON_BYTES" | sha256sum | cut -d' ' -f1)"
+km_log "canonical manifest sha256 $MANIFEST_SHA256"
+km_log "code disk $(sha256sum <"$CODE_IMG" | cut -c1-64) $(stat -c %s "$CODE_IMG") B; data disk $(sha256sum <"$DATA_IMG" | cut -c1-64) $(stat -c %s "$DATA_IMG") B"
+
+# The meta to be, from host inputs only (ADR-043 §2); finish adds APP_BUILT and
+# writes it after a successful freeze.
+RUN_LINE="${KM_MF_RUN[*]}"
+{
+    printf 'KATMATE_META_VERSION=1\n'
+    printf 'APP_TYPE=%s\n' "$LAYER"
+    printf 'APP_LV=%s\n' "$VG/$TARGET_LV"
+    printf 'APP_ROOTFSTYPE=ext4\n'
+    printf 'BASE_LV=%s\n' "$FOUNDATION_LV"
+    printf 'BASE_BUILT=%s\n' "$BASE_BUILT"
+    printf 'KERNEL_VERSION=%s\n' "$KERNEL_VERSION"
+    printf 'KIND=%s\n' "$KM_MF_KIND"
+    printf 'RUN=%s\n' "$RUN_LINE"
+    printf 'MANIFEST_SHA256=%s\n' "$MANIFEST_SHA256"
+    printf 'BUILT_BY=builder-vm\n'
+} >"$STATE/meta.draft"
+rec TARGET "$VG/$TARGET_LV"
+
+# --- slot 06 ------------------------------------------------------------------------
+faces="$("$GENERATE_ENV" --faces "$NETVM" "$SLOT" 2>&1)" \
+    || km_die "katmate-generate-env --faces $NETVM $SLOT failed: $faces"
+SLOT_MAC="$(sed -n 's/^KM_SLOT_MAC=//p' <<<"$faces")"
+PEER="$(sed -n 's/^KM_GUEST_ADDR=//p' <<<"$faces")"
+[[ "$SLOT_MAC" =~ ^52:54:01:00:00:$SLOT$ && "$PEER" =~ ^10\.100\.1\.[0-9]+$ ]] \
+    || km_die "katmate-generate-env --faces $NETVM $SLOT answered '${faces//$'\n'/ | }'"
+
+rec NETVM_CID "$NETVM_CID"
+mark hold
+out="$("$ALLOC" slot hold "$NETVM" "$SLOT" "$HOLDER" "$LINK_ID" 2>&1)" \
+    || km_die "slot $SLOT of $NETVM not held for $HOLDER: ${out//\[katmate-alloc\] FATAL: /}. One build runs at a time."
+rec HELD "$HOLDER $LINK_ID"
+km_log "slot $SLOT of $NETVM held: $out"
+# The hold is the one-build-at-a-time authority, so this check follows it
+# (cu6 H3 ruling): under this run's hold no other builder can be bound, and a
+# node here is a stale one. The finish releases the hold and leaves the node,
+# which no QEMU of this run bound.
+[[ ! -e "$SLOT_DIR/appvm" && ! -L "$SLOT_DIR/appvm" ]] \
+    || km_die "$SLOT_DIR/appvm exists while this run holds slot $SLOT: a stale node of an earlier builder, bound by nothing now. It is left in place."
+
+# --- the snapshot -------------------------------------------------------------------
+mark snapshot-start
+lvchange -K -ay "$FOUNDATION_LV" || km_die "cannot activate the foundation $FOUNDATION_LV"
+[[ -b "/dev/$FOUNDATION_LV" ]] || km_die "/dev/$FOUNDATION_LV is not a block device after activation"
+lvcreate -s --name "$TARGET_LV" "$FOUNDATION_LV" || km_die "lvcreate -s of $FOUNDATION_LV as $TARGET_LV failed"
+rec SNAPSHOT "$VG/$TARGET_LV"
+lvchange -K -ay "$VG/$TARGET_LV" || km_die "cannot activate $VG/$TARGET_LV"
+[[ -b "/dev/$VG/$TARGET_LV" ]] || km_die "/dev/$VG/$TARGET_LV is not a block device after activation"
+mark snapshot-end
+km_log "snapshot $VG/$TARGET_LV of $FOUNDATION_LV created and active"
+
+# --- NETCFG ---------------------------------------------------------------------------
+out="$("$PING_CLIENT" netcfg-add "$NETVM_CID" "$LINK_ID" "$SLOT_MAC" "$PEER" "$NETCFG_METRIC" 2>&1)" \
+    || km_die "NETCFG ADD $LINK_ID to CID $NETVM_CID failed: ${out//$'\n'/ | }"
+rec NETCFG "$NETVM_CID $LINK_ID"
+km_log "NETCFG ADD $LINK_ID $SLOT_MAC $PEER metric $NETCFG_METRIC to CID $NETVM_CID: OK"
+
+# --- the projection for ExecStart= ----------------------------------------------------
+h="$(printf '%s' "$HOLDER" | sha256sum | cut -c1-6)"
+MAC="52:54:00:${h:0:2}:${h:2:2}:${h:4:2}"
+{
+    printf 'KM_KERNEL=%s\n' "$KERNEL"
+    printf 'KM_FOUNDATION_DEV=/dev/%s\n' "$FOUNDATION_LV"
+    printf 'KM_TARGET_DEV=/dev/%s\n' "$VG/$TARGET_LV"
+    printf 'KM_GUEST_ADDR=%s\n' "$PEER"
+    printf 'KM_MAC=%s\n' "$MAC"
+} >"$STATE/env.tmp"
+while IFS='=' read -r k v; do
+    [[ "$v" =~ ^[A-Za-z0-9/._:+-]+$ ]] || km_die "projection $k='$v' carries a character outside [A-Za-z0-9/._:+-]"
+done <"$STATE/env.tmp"
+mv -- "$STATE/env.tmp" "$STATE/env"
+
+rec PREP_DONE 1
+mark prep-end
+km_log "prepared: $VG/$TARGET_LV on slot $SLOT ($PEER), MANIFEST_SHA256 $MANIFEST_SHA256"

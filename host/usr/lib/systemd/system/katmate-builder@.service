@@ -1,0 +1,86 @@
+# katmate-builder@<layer>.service — the layer builder (ADR-043 §1, §3, §4)
+#
+# T3+T4 (ADR-030 §2). The builder is its own profile, not a class: no T1 file,
+# not an instance, no vsock device and so no CID; f(class, netvm, nic) is
+# untouched. The instance name is the layer: katmate-builder@cu6a builds
+# vg0/vm_app_cu6a from /etc/katmate/layer/cu6a.toml (T1) or
+# /usr/lib/katmate/layer/cu6a.toml (T3). Started by `katmate-vm build <layer>`;
+# never enabled, so no [Install].
+#
+# The unit owns QEMU's lifetime and the cleanup (cu6 ruling R2):
+#   ExecStartPre=+ katmate-builder-prepare — manifest, data disk, slot 06 held
+#       through katmate-alloc (one build at a time), the snapshot, NETCFG ADD,
+#       and the projection below. Writes the per-run record the finish reads.
+#   ExecStart=     QEMU, until the guest program reboots (-no-reboot) or the
+#       60-minute ceiling (RuntimeMaxSec=) ends it.
+#   ExecStopPost=+ katmate-builder-finish — on every outcome, including a
+#       refused ExecStartPre=: the slot, the link and the snapshot of this
+#       run only, then freeze and meta on success or removal on failure.
+# The host never mounts the layer (ADR-043 §1).
+#
+# Slot 06 of netVM `netvm`, LINK_ID 206 (docs/PARAMETERS.md). The gateway and
+# resolver are ADR-025's constant, written here as in katmate-app-routed@
+# (ADR-038 §10); the address is projected from katmate-generate-env --faces.
+#
+# Per-run values come from /run/katmate/builder/%i/env, written by the
+# preparation, each at a fixed position in the braced form (ADR-030 §3). The
+# `-` is the AppVM templates' (ADR-030's notes of 2026-08-17 and 2026-08-19):
+# the file is read again for ExecStart=, after the preparation wrote it.
+#
+# Disks, in this order (the guest checks it): vda the foundation, read-only
+# root; vdb the target snapshot, read-write; vdc the program
+# (layer-builder/guest.sh), read-only; vdd the ustar data disk, read-only.
+#
+# -append: `init=/usr/bin/bash /dev/vdc` with no `--` — microvm appends its
+# virtio_mmio.device= parameters after -append, and after `--` the kernel
+# would hand them to bash (INVARIANTS; cu1). panic=-1 ends QEMU on a panic.
+#
+# The console goes to the journal, which the finish copies into the build log
+# (/var/log/katmate/builder/%i/<stamp>/, ruling Q6). It is untrusted guest
+# output, read only for the KMB-RESULT verdict.
+
+[Unit]
+Description=KatMate layer builder: %i
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStartPre=+/usr/lib/katmate/katmate-builder-prepare %i
+EnvironmentFile=-/run/katmate/builder/%i/env
+ExecStart=/usr/bin/qemu-system-x86_64 \
+    -enable-kvm \
+    -nodefaults \
+    -no-user-config \
+    -no-reboot \
+    -machine microvm,accel=kvm,acpi=off,pit=off,pic=off,rtc=off,memory-backend=mem \
+    -cpu host \
+    -smp 2 \
+    -display none \
+    -monitor none \
+    -chardev stdio,id=console0,signal=off \
+    -serial chardev:console0 \
+    -object memory-backend-memfd,id=mem,size=2G,share=on \
+    -kernel ${KM_KERNEL} \
+    -append "root=/dev/vda ro rootfstype=ext4 console=ttyS0 reboot=t panic=-1 ipv6.disable=1 km.ip=${KM_GUEST_ADDR} km.gw=10.100.1.1 km.dns=10.100.1.1 km.name=builder_%i init=/usr/bin/bash /dev/vdc" \
+    -object iothread,id=iothread0 \
+    -drive file=${KM_FOUNDATION_DEV},if=none,id=disk0,format=raw,readonly=on,cache=none,aio=threads \
+    -device virtio-blk-device,drive=disk0,iothread=iothread0 \
+    -drive file=${KM_TARGET_DEV},if=none,id=disk1,format=raw,cache=none,aio=threads \
+    -device virtio-blk-device,drive=disk1,iothread=iothread0 \
+    -drive file=/run/katmate/builder/%i/code.img,if=none,id=disk2,format=raw,readonly=on \
+    -device virtio-blk-device,drive=disk2,iothread=iothread0 \
+    -drive file=/run/katmate/builder/%i/data.img,if=none,id=disk3,format=raw,readonly=on \
+    -device virtio-blk-device,drive=disk3,iothread=iothread0 \
+    -device virtio-rng-device \
+    -netdev dgram,id=link0,local.type=unix,local.path=/run/katmate/link/netvm/06/appvm,remote.type=unix,remote.path=/run/katmate/link/netvm/06/netvm \
+    -device virtio-net-device,netdev=link0,mac=${KM_MAC} \
+    -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny
+ExecStopPost=+/usr/lib/katmate/katmate-builder-finish %i
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+KillMode=control-group
+TimeoutStartSec=90s
+TimeoutStopSec=90s
+RuntimeMaxSec=60min
+Restart=no

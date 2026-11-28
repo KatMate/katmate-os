@@ -84,6 +84,13 @@ rw "$T/lib/katmate-generate-env" '(( EUID == 0 ))' '(( 1 ))'
 rw "$T/lib/katmate-activate-lvs" '(( EUID == 0 ))' '(( 1 ))'
 # shellcheck disable=SC2016  # literal source text
 rw "$T/lib/katmate-activate-lvs" 'node="/dev/${spec}"' "node=\"$T/dev/\${spec}\""
+# The fixture's owner files are the test user's, not root's.
+# shellcheck disable=SC2016  # literal source text
+rw "$T/lib/katmate-generate-env" '[[ "${BASH_REMATCH[1]}" == 0 ]]' "[[ \"\${BASH_REMATCH[1]}\" == $(id -u) ]]"
+# The null control of the reserved-slot refusal: the same generator without it.
+cp "$T/lib/katmate-generate-env" "$T/lib/katmate-generate-env.noguard"
+# shellcheck disable=SC2016  # literal source text
+rw "$T/lib/katmate-generate-env.noguard" '[[ " ${RESERVED_SLOTS[*]} " != *" $kk "* ]] \' 'true \'
 
 # Stubs. systemctl reports every unit `activating`, so katmate-launch stops
 # right after its checks with "in transition"; ping-client must never be run.
@@ -241,6 +248,25 @@ expect_fail "generate-env: meta without KIND refused" 1 "records no KIND" G
 app_meta vault "keepassxc ../x"
 expect_fail "generate-env: RUN entry outside the pattern refused" 1 "RUN entry '../x'" G
 std_metas
+
+# The routed owner scan (cu6 ruling 3): an owner naming the instance on a
+# reserved slot is refused, and another holder there disturbs nothing.
+POOLD="$T/run/katmate/link/netvm"
+for s in 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f; do mkdir -p "$POOLD/$s"; done
+owner_at() { printf 'KATMATE_OWNER_VERSION=1\nINSTANCE=%s\nLINK_ID=%s\n' "$2" "$3" >"$POOLD/$1/owner"; chmod 0644 "$POOLD/$1/owner"; }
+slot_of() { sed -n 's/^KM_SLOT=//p' "$T/run/katmate/vm/app_web.env"; }
+GR() { "$T/lib/katmate-generate-env" katmate-app-routed app_web; }
+owner_at 01 app_web 1000
+expect_ok "generate-env: app_web routed on its owner's slot" "" GR
+n=$((n + 1)); if [[ "$(slot_of)" == 01 ]]; then pass "generate-env: KM_SLOT=01 projected"; else fail "generate-env: KM_SLOT=01 projected" "KM_SLOT=$(slot_of)"; fi
+owner_at 06 builder_cu6a 206
+expect_ok "generate-env: a builder holding slot 06 disturbs no routed start" "" GR
+rm "$POOLD/01/owner"
+owner_at 06 app_web 206
+expect_fail "generate-env: an instance named by reserved slot 06's owner is refused" 1 "is named by the owner of reserved slot 06" GR
+expect_ok "generate-env: null control: without the refusal, slot 06 is accepted" "" "$T/lib/katmate-generate-env.noguard" katmate-app-routed app_web
+n=$((n + 1)); if [[ "$(slot_of)" == 06 ]]; then pass "generate-env: null control: KM_SLOT=06 projected"; else fail "generate-env: null control: KM_SLOT=06 projected" "KM_SLOT=$(slot_of)"; fi
+rm -f "$POOLD"/*/owner
 
 F() { "$T/lib/katmate-generate-env" --faces "$@"; }
 expect_ok "generate-env --faces: slot 03" "KM_SLOT_MAC=52:54:01:00:00:03

@@ -1,5 +1,6 @@
 //! katmate-vm — create, show and delete an AppVM instance over a frozen layer
-//! (T4, `/usr/lib/katmate/katmate-vm`; cu4, step 3 of user-created AppVMs).
+//! (T4, `/usr/lib/katmate/katmate-vm`; cu4, step 3 of user-created AppVMs),
+//! and build a layer from its manifest (cu6).
 //!
 //! Usage:
 //!   katmate-vm create <name> --layer <layer> [--mem 2G] [--vcpus 2] [--home-size 10G] [--offline] [--reuse-home]
@@ -7,6 +8,7 @@
 //!   katmate-vm delete <name> [--purge]
 //!   katmate-vm provision <name>      home and delta for a seeded T1 (installer, in arch-chroot)
 //!   katmate-vm menu                  the launcher's entries, regenerated from T1 and T2
+//!   katmate-vm build <layer>         a layer from its manifest, in katmate-builder@<layer>
 //!
 //! Runs as uid 0 and refuses otherwise. T1 is read only through
 //! `katmate-t1-read` (R150); the layer is checked by `katmate-check-image
@@ -16,6 +18,7 @@
 //! entries not updated (the instance is not undone; `katmate-vm menu`
 //! recovers).
 
+mod build;
 mod host;
 mod t1;
 mod vm;
@@ -23,9 +26,11 @@ mod vm;
 use std::process::exit;
 
 const USAGE: &str = "usage: katmate-vm create <name> --layer <layer> [--mem <n>M|G] [--vcpus <n>] [--home-size <n>G] [--offline] [--reuse-home] | \
-                     katmate-vm status [<name>] | katmate-vm delete <name> [--purge] | katmate-vm provision <name> | katmate-vm menu\n\
+                     katmate-vm status [<name>] | katmate-vm delete <name> [--purge] | katmate-vm provision <name> | katmate-vm menu | \
+                     katmate-vm build <layer>\n\
                      exit: 0 done, 1 refused or failed, 2 usage, 3 created or deleted but the launcher's entries not updated: \
-                     the instance stays as it is, and 'katmate-vm menu' recovers";
+                     the instance stays as it is, and 'katmate-vm menu' recovers. build: 0 only when the layer is frozen and \
+                     its meta written; an interrupted build goes on in its unit (exit 1)";
 
 fn usage(why: &str) -> ! {
     eprintln!("[katmate-vm] USAGE: {why}\n{USAGE}");
@@ -123,6 +128,13 @@ fn main() {
             };
             done(vm::delete(&env, &host, name, purge));
         }
+        "build" => match rest {
+            [layer] => {
+                build::install_interrupt_handler().unwrap_or_else(|e| die(e));
+                build::build(&env, &host, layer).unwrap_or_else(|e| die(e));
+            }
+            _ => usage("build <layer>"),
+        },
         "menu" => match rest {
             [] => vm::menu(&env, &host).unwrap_or_else(|e| die(e)),
             _ => usage("menu takes no argument"),

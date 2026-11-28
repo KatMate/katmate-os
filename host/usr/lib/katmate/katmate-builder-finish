@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# katmate-builder-finish — the layer builder's ending, on every outcome (ADR-043 §1, §2)
+#
+# T4 (ADR-032 §2; its write limit widened for the builder's helpers, cu6
+# ruling Q1). ExecStopPost=+ of katmate-builder@<layer>, as uid 0. systemd
+# runs it after QEMU has gone, and also after a refused ExecStartPre=.
+#
+# Usage: katmate-builder-finish <layer>
+#
+# It acts only on what katmate-builder-prepare recorded under this unit
+# invocation (ruling D3): slot 06 is withdrawn (NETCFG REMOVE 206,
+# `katmate-alloc slot unhold`) only if this run held it, the appvm node only
+# if this run's QEMU was started, and only a snapshot this run created is
+# frozen or removed. A build refused at the hold leaves the running build's
+# slot, link and snapshot alone.
+#
+# Success is all of (ruling D3, and cu1 ruling 1 for the devtmpfs order):
+# preparation completed; SERVICE_RESULT=success; QEMU exited with status 0;
+# exactly one "KMB-RESULT OK" and no "KMB-RESULT FAIL" on its console;
+# "devtmpfs: mounted" before "Run /usr/bin/bash as init process"; and the
+# data disk's manifest member hashing to the prepared MANIFEST_SHA256. Then the
+# snapshot is deactivated and frozen and the meta written once, from the
+# prepared draft (host inputs only, ADR-043 §2) plus APP_BUILT. Otherwise the
+# snapshot is deactivated and removed (no `-f`), and no meta is written.
+#
+# The console is untrusted guest output: it decides only whether this run is
+# accepted, and goes into the log, never into T2.
+#
+# Writes <log>/result: "OK" or "FAIL <reasons>", then any "WARNING <text>"
+# lines. Exit 0 on OK, 1 otherwise, so a failed build stays a failed unit.
+
+# No `set -e`: every step below runs and reports, whatever an earlier one did.
+set -uo pipefail
+export PATH=/usr/bin LC_ALL=C
+umask 077
+
+# KM_PROG is the diagnostic prefix; it is read by katmate-lib.sh after the
+# source below, which shellcheck cannot see across an absolute path.
+# shellcheck disable=SC2034
+KM_PROG="katmate-builder-finish"
+# shellcheck source=host/usr/lib/katmate/katmate-lib.sh
+source /usr/lib/katmate/katmate-lib.sh
+
+NETVM=netvm
+SLOT=06
+LINK_ID=206
+LIB=/usr/lib/katmate
+ALLOC=$LIB/katmate-alloc
+PING_CLIENT=$LIB/ping-client
+LOG_ROOT=/var/log/katmate/builder
+
+(( $# == 1 )) || km_usage "katmate-builder-finish <layer>"
+LAYER="$1"
+(( EUID == 0 )) || km_die "must run as uid 0 (ExecStopPost=+)"
+[[ "$LAYER" =~ $KM_LAYER_NAME_RE ]] || km_die "layer name '$LAYER' does not match $KM_LAYER_NAME_RE"
+
+STATE="$KM_RUN_DIR/builder/$LAYER"
+REC="$STATE/state"
+if [[ ! -f "$REC" || -L "$REC" || "$(km_meta_get "$REC" INVOCATION_ID)" != "${INVOCATION_ID-}" ]]; then
+    km_log "no record of invocation ${INVOCATION_ID-<unset>} in $REC: preparation refused before it recorded anything, so nothing of this run is undone"
+    exit 0
+fi
+get() { km_meta_get "$REC" "$1"; }
+LOG="$(get LOG_DIR)"
+HELD="$(get HELD)"
+SNAP="$(get SNAPSHOT)"
+PREP_DONE="$(get PREP_DONE)"
+NETVM_CID="$(get NETVM_CID)"
+if [[ "$LOG" != "$LOG_ROOT/$LAYER/"* || ! -d "$LOG" || -L "$LOG" ]]; then
+    km_log "WARNING: $REC names log directory '$LOG', not one under $LOG_ROOT/$LAYER/; this run's record goes to the journal only"
+    LOG=""
+fi
+
+km_log() {
+    printf '[%s] %s\n' "$KM_PROG" "$*"
+    [[ -z "$LOG" ]] || printf '%s\n' "$*" >>"$LOG/finish.log"
+}
+mark() { [[ -z "$LOG" ]] || printf '%s %s\n' "$1" "$(date +%s%3N)" >>"$LOG/times.txt"; }
+reasons=()
+warnings=()
+fail() { reasons+=("$*"); km_log "FAIL: $*"; }
+warn() { warnings+=("$*"); km_log "WARNING: $*"; }
+
+mark finish-start
+km_log "finish of layer '$LAYER', invocation $INVOCATION_ID: SERVICE_RESULT=${SERVICE_RESULT-<unset>} EXIT_CODE=${EXIT_CODE-<unset>} EXIT_STATUS=${EXIT_STATUS-<unset>}"
+
+# --- the record of the run ----------------------------------------------------
+CONSOLE=/dev/null
+if [[ -n "$LOG" ]]; then
+    journalctl --sync || warn "journalctl --sync failed; the logs below may be short"
+    journalctl --no-pager -o short-precise "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" >"$LOG/host.log" \
+        || warn "the unit's journal could not be copied to $LOG/host.log"
+    CONSOLE="$LOG/console.log"
+    journalctl --no-pager -o cat "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" SYSLOG_IDENTIFIER=qemu-system-x86_64 \
+        | tr -d '\r' >"$CONSOLE" \
+        || warn "QEMU's console could not be read from the journal"
+    sed -n 's/^KMB-PKG //p' "$CONSOLE" >"$LOG/pkgs.txt"
+    for f in code.img data.img; do
+        if [[ -f "$STATE/$f" ]] && ! { cp -- "$STATE/$f" "$LOG/$f" && chmod 0600 "$LOG/$f"; }; then
+            warn "$STATE/$f not copied to $LOG"
+        fi
+    done
+fi
+
+# --- the verdict ---------------------------------------------------------------
+if [[ "$PREP_DONE" != 1 ]]; then
+    why="$(head -n1 "$STATE/refusal" 2>/dev/null)"
+    [[ -n "$why" ]] || why="no reason recorded; see the journal of the unit"
+    fail "refused at preparation: $why"
+else
+    [[ "${SERVICE_RESULT-}" == success ]] || fail "SERVICE_RESULT=${SERVICE_RESULT-<unset>}, not success"
+    [[ "${EXIT_CODE-}" == exited && "${EXIT_STATUS-}" == 0 ]] \
+        || fail "QEMU ended with EXIT_CODE=${EXIT_CODE-<unset>} EXIT_STATUS=${EXIT_STATUS-<unset>}, not exited 0"
+    ok="$(grep -c '^KMB-RESULT OK$' "$CONSOLE")" || true
+    nfail="$(grep -c '^KMB-RESULT FAIL' "$CONSOLE")" || true
+    km_log "console: ${ok:-0} 'KMB-RESULT OK', ${nfail:-0} 'KMB-RESULT FAIL'"
+    [[ "$ok" == 1 ]] || fail "the console holds ${ok:-0} 'KMB-RESULT OK' lines, not exactly 1"
+    [[ "$nfail" == 0 ]] || fail "the console reports $(grep -m1 '^KMB-RESULT FAIL' "$CONSOLE")"
+    dev_line="$(grep -anm1 'devtmpfs: mounted' "$CONSOLE" | cut -d: -f1)"
+    init_line="$(grep -anm1 'Run /usr/bin/bash as init process' "$CONSOLE" | cut -d: -f1)"
+    km_log "console: 'devtmpfs: mounted' at line ${dev_line:-<absent>}, 'Run /usr/bin/bash as init process' at line ${init_line:-<absent>}"
+    if [[ -z "$dev_line" || -z "$init_line" ]] || (( dev_line >= init_line )); then
+        fail "devtmpfs was not seen mounted before bash ran as init (cu1 ruling 1)"
+    fi
+    want="$(km_meta_get "$STATE/meta.draft" MANIFEST_SHA256)"
+    got="$(tar -xOf "$STATE/data.img" manifest | sha256sum | cut -d' ' -f1)"
+    km_log "MANIFEST_SHA256: prepared $want, data disk's manifest member $got"
+    [[ -n "$want" && "$got" == "$want" ]] || fail "the data disk's manifest member hashes to $got, the prepared MANIFEST_SHA256 is '$want'"
+fi
+
+# --- slot 06, only if this run held it ------------------------------------------
+if [[ "$HELD" == "builder_$LAYER $LINK_ID" ]]; then
+    APPVM="$KM_RUN_DIR/link/$NETVM/$SLOT/appvm"
+    # The node is this run's only if this run's QEMU was started; one found
+    # by the preparation is a stale node, and is not removed here (ruling D3).
+    if [[ "$PREP_DONE" == 1 ]]; then
+        rm -f -- "$APPVM" || warn "the appvm node of slot $SLOT could not be removed"
+    elif [[ -e "$APPVM" || -L "$APPVM" ]]; then
+        km_log "$APPVM was not bound by this run (its QEMU never started) and is left in place"
+    fi
+    ns="$(systemctl is-active "katmate-sys-driver@$NETVM.service")"
+    if [[ "$ns" != active ]]; then
+        km_log "netVM '$NETVM' is '$ns': NETCFG REMOVE $LINK_ID skipped (a netVM that is not running holds no link)"
+    elif out="$("$PING_CLIENT" netcfg-remove "$NETVM_CID" "$LINK_ID" 2>&1)"; then
+        km_log "NETCFG REMOVE $LINK_ID to CID $NETVM_CID: OK"
+    else
+        warn "NETCFG REMOVE $LINK_ID to CID $NETVM_CID failed: ${out//$'\n'/ | }"
+    fi
+    if out="$("$ALLOC" slot unhold "$NETVM" "$SLOT" "builder_$LAYER" "$LINK_ID" 2>&1)"; then
+        km_log "slot $SLOT of $NETVM: $out"
+    else
+        warn "slot $SLOT of $NETVM not released: ${out//$'\n'/ | }"
+    fi
+else
+    km_log "this run did not hold slot $SLOT: its owner, appvm node and NETCFG $LINK_ID are not touched"
+fi
+
+# --- the snapshot, only if this run created it -----------------------------------
+if [[ -z "$SNAP" ]]; then
+    km_log "this run created no snapshot"
+elif (( ${#reasons[@]} == 0 )); then
+    km_log "$SNAP Data% $(lvs --noheadings -o data_percent "$SNAP" | tr -d ' ')"
+    mark freeze-start
+    if ! lvchange -an "$SNAP"; then
+        fail "$SNAP could not be deactivated, so it is not frozen; it is left in place"
+    elif ! lvchange --permission r "$SNAP"; then
+        fail "$SNAP could not be frozen"
+        if lvremove "$SNAP"; then
+            km_log "unfrozen $SNAP removed"
+        else
+            warn "unfrozen $SNAP not removed; it is left in place"
+        fi
+    else
+        mark freeze-end
+        km_log "$SNAP deactivated and frozen (lv_attr $(lvs --noheadings -o lv_attr "$SNAP" | tr -d ' '))"
+        META="$KM_STATE_DIR/app-$LAYER.meta"
+        tmp="$(mktemp "$KM_STATE_DIR/.app-$LAYER.meta.XXXXXX")" \
+            && cat -- "$STATE/meta.draft" >"$tmp" \
+            && printf 'APP_BUILT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$tmp" \
+            && chmod 0644 "$tmp" \
+            && ln -- "$tmp" "$META"
+        rc=$?
+        [[ -z "${tmp-}" ]] || rm -f -- "$tmp"
+        if (( rc == 0 )); then
+            km_log "meta written: $META $(sha256sum <"$META" | cut -c1-64)"
+        else
+            fail "$SNAP is frozen, but its meta $META was not written (an existing meta is never replaced)"
+        fi
+    fi
+else
+    mark remove-start
+    if lvchange -an "$SNAP" && lvremove "$SNAP"; then
+        mark remove-end
+        km_log "the build did not succeed: $SNAP removed"
+    else
+        warn "the build did not succeed, and $SNAP could not be deactivated and removed; it is left in place"
+    fi
+fi
+
+# --- the outcome ----------------------------------------------------------------------
+mark finish-end
+if (( ${#reasons[@]} == 0 )); then
+    line="OK"
+else
+    line="FAIL ${reasons[0]}"
+    for r in "${reasons[@]:1}"; do line+="; $r"; done
+fi
+km_log "result: $line"
+if [[ -n "$LOG" ]]; then
+    {
+        printf '%s\n' "$line"
+        for w in "${warnings[@]}"; do printf 'WARNING %s\n' "$w"; done
+    } >"$LOG/result"
+fi
+[[ "$line" == OK ]]

@@ -9,6 +9,9 @@
 //!   katmate-alloc slot release <netvm> <instance> <link_id>
 //!   katmate-alloc slot find    <netvm> <instance>   prints `<slot> <link_id>`, or nothing
 //!   katmate-alloc slot list    <netvm>              one line per slot
+//!   katmate-alloc slot hold    <netvm> <slot> <holder> <link_id>   a reserved slot only
+//!       prints `held <slot> <link_id> <holder>`
+//!   katmate-alloc slot unhold  <netvm> <slot> <holder> <link_id>   prints `released <slot>`
 //!   katmate-alloc cid check    < pairs              warnings on stderr
 //!   katmate-alloc cid next     < pairs              prints the lowest free user CID
 //!
@@ -27,6 +30,7 @@ fn usage() -> ! {
     eprintln!(
         "usage: katmate-alloc slot claim <netvm> <instance> | slot reclaim <netvm> <slot> <instance> <link_id> | \
          slot release <netvm> <instance> <link_id> | slot find <netvm> <instance> | slot list <netvm> | \
+         slot hold <netvm> <slot> <holder> <link_id> | slot unhold <netvm> <slot> <holder> <link_id> | \
          cid check | cid next"
     );
     exit(2)
@@ -87,6 +91,18 @@ fn main() {
             if let Some((slot, owner)) = l.find(instance).unwrap_or_else(|e| die(e)) {
                 println!("{slot} {}", owner.link_id);
             }
+        }
+        ["slot", "hold", netvm, slot, holder, id] => {
+            let p = pool(netvm);
+            let l = p.lock().unwrap_or_else(|e| die(e));
+            let o = l.hold(slot, holder, link_id(id)).unwrap_or_else(|e| die(e));
+            println!("held {slot} {} {}", o.link_id, o.instance);
+        }
+        ["slot", "unhold", netvm, slot, holder, id] => {
+            let p = pool(netvm);
+            let l = p.lock().unwrap_or_else(|e| die(e));
+            l.unhold(slot, holder, link_id(id)).unwrap_or_else(|e| die(e));
+            println!("released {slot}");
         }
         ["slot", "list", netvm] => {
             let p = pool(netvm);
