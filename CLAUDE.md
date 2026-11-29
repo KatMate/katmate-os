@@ -40,7 +40,7 @@ session must know it *before* it has read anything, not because it matters more.
 **Sync is one-way: Acer → MINIS, `rsync --delete`.** An edit to a tracked file
 made on MINIS is removed at the next sync, without a diagnostic.
 
-**Reaching MINIS is not `ssh 10.3.1.3`, and the shell that answers does not run
+**Reaching MINIS is not `ssh 10.3.1.171`, and the shell that answers does not run
 sh.** The account, the key, and how a bash or sh snippet has to be delivered are
 in `docs/DEV-ENV.md`, under *Dev access to MINIS*. A brief that hands you
 an `ssh <ip> '…'` one-liner for MINIS is wrong on both counts; read that entry

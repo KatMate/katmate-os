@@ -131,6 +131,10 @@ profile would not apply.
 **Cross-reference:** ties to the sshd exposure work (SECURITY-MODEL gap #4) —
 sshd should bind to the LAN address, not to the VPN tunnel address.
 
+**Note 2026-11-28 (LAN renumbering, operator):** since 2026-11-28 the address
+is `10.3.1.171/24`, still a bare `ip addr` (from `~/host_lan_up.sh`), still
+volatile. The requirement stands. The text above is left as written.
+
 ## 3. RTL8125 bound to `vfio-pci` at boot
 
 **Note 2026-10-05 (operator ruling R9): the installer writes the binding for
@@ -624,6 +628,12 @@ start on the rebuilt image, the host's ARP scan found the uplink MAC at
 T1 was unchanged across the reboot (`6cf06c02…`). This is **one
 observation**, and it answers the 2026-09-27 note's *Not measured* line for
 that one reboot. The note above is left as written.
+
+**Note 2026-11-28 (LAN renumbering, operator): the static uplink is
+`10.3.1.179/24`** since 2026-11-28 (was `10.3.1.172`), from the same T1
+`/etc/katmate/vm/netvm.d/uplink`. The LAN has no DHCP since that day, so an
+absent `uplink` now leaves netVM without an address. The notes above are left
+as written.
 
 **Ruled 2026-09-27, before any code: the location is now
 `/etc/katmate/vm/<instance>.d/uplink`, and still `[OPEN]`.** The operator's

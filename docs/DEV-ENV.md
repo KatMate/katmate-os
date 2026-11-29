@@ -13,16 +13,17 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
 `app_personal` 22, `app_work` 23, `app_vault` 24, `app_sandbox` 25.
 
 - **Host** (Arch): Ryzen 7 8745H, AMD-Vi + vfio. `vg0`: `root` 100G, `swap` 12G,
-  `vm_pool` thin pool. Kernel `7.2.10-hardened1-3-hardened`, booted 2026-10-24
-  14:33:42 CEST (the `v0.2.0-beta` release run's second reboot); a stock Arch
-  kernel is also installed (`7.2.9-arch1-1` tree in `/usr/lib/modules` on
-  2026-10-14). Guest microVM kernel
-  `6.12.87` at `/home/host/katmate-kernels/` (monolithic, `-kernel`). nft input
-  drop; SSH open (open problem #4).
+  `vm_pool` thin pool. Kernel `7.3.6-hardened1-1`, booted 2026-11-28 13:44:14
+  (read 2026-11-28, cu6); a stock Arch kernel is also installed (`7.2.9-arch1-1`
+  tree in `/usr/lib/modules` on 2026-10-14, not re-read). `systemctl --failed`
+  is empty (2026-11-28). `qemu-system-x86` 11.1.3, `edk2-ovmf` 202608-1.
+  Guest microVM kernel `6.12.87` at `/home/host/katmate-kernels/`
+  (monolithic, `-kernel`). nft input drop; SSH open (open problem #4).
   - **NICs:** the RTL8125 (`01:00.0`) is bound to `vfio-pci` at boot and belongs
     to netVM; `vfio` group + udev rule, `host` a member. Host uplink: USB-NIC
-    r8152 `enp195s0f3u1u1`, MAC `00:e0:4c:39:61:b8`, `10.3.1.3` (volatile
-    `ip addr`, not a persistent profile).
+    r8152 `enp195s0f3u1u1`, MAC `00:e0:4c:39:61:b8`, `10.3.1.171/24` since
+    2026-11-28 (was `10.3.1.3`; a bare `ip addr` from `~/host_lan_up.sh`,
+    volatile, not a persistent profile: HOST-CONFIG § 2 stands).
   - **Egress:** wg-quick policy routing (table 51820) sends the host's own
     traffic, IPv4 and IPv6, into `proton`, not the main table and not netVM.
     Host IPv6 is off permanently (R97): `proton.conf`'s `PostUp` adds `ip -6
@@ -37,12 +38,26 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
   - `host` is in `kvm`, `disk`, `hugepages`, `vfio`. Hugepages: see netVM,
     *Host configuration after the installer merge*.
 
+- **LAN** (operator, 2026-11-28). The segment `10.3.1.0/24` is static only;
+  DHCP on the router is off. Router `10.3.1.1`, whose admin page answers only
+  from `10.3.1.3`; printer `10.3.1.22`; Wi-Fi AP `10.3.1.254`. The KatMate
+  addresses: MINIS dom0 `10.3.1.171`, netVM's uplink `10.3.1.179`, the Acer
+  `10.3.1.3` (UTP) and `10.3.1.170` (Wi-Fi). Earlier that day the Acer's
+  hand-set UTP address `10.3.1.172` collided with netVM's uplink; the Acer's
+  route to MINIS then went to a dead `enp1s0`, and ssh timed out (15:56–17:14).
+  Since the renumbering networkd manages `enp1s0` and drops its address when
+  the carrier is lost.
+
 - **Dev access to MINIS (dev-only; goes out with open problem #4).**
-  `ssh host@10.3.1.3`, publickey only; the Acer (`winterbox`, `10.3.1.100`)
-  holds the key. `sudo -n` is passwordless via `/etc/sudoers.d/katmate-dev`.
+  `ssh host@10.3.1.171`, publickey only; the Acer (`winterbox`) holds the key.
+  The Acer: UTP `enp1s0` `10.3.1.3/24` via
+  `/etc/systemd/network/30-utp.network` (route metric 100), Wi-Fi `wlan0`
+  `10.3.1.170/24` via `40-wifi.network` (metric 600); DNS `10.2.0.1` (Proton),
+  no longer `10.3.1.100`. `sudo -n` is passwordless via
+  `/etc/sudoers.d/katmate-dev`.
   - **Every `systemctl` on a KatMate unit goes through `sudo -n`**; otherwise
     polkit refuses at D-Bus before the unit is reached, which measures nothing.
-  - **The login shell is fish**, so `ssh host@10.3.1.3 '…'` with sh syntax
+  - **The login shell is fish**, so `ssh host@10.3.1.171 '…'` with sh syntax
     dies. The operator may pipe `bash -s <<'EOF'`; a delegated agent may not
     (the classifier refuses it as `curl | sh`): it writes a script, `scp`s it
     and runs it there, which also leaves a hashable record.
@@ -55,7 +70,7 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
   - **rsync form of record**, dry run (`-an --itemize-changes`) first:
     `rsync -a --delete --exclude=.git/ --exclude=trixie-build/ --exclude=out/
     --exclude=agent/target/ --exclude=git-cli.txt ~/katmate-os/
-    host@10.3.1.3:/home/host/katmate-build/`. Without these excludes,
+    host@10.3.1.171:/home/host/katmate-build/`. Without these excludes,
     `--delete` removes MINIS's build outputs.
   - **Build launch form:** a netVM build runs as a transient `systemd-run` unit
     started through `sudo -n bash`, so an ssh drop cannot kill it; followed by
@@ -87,11 +102,12 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     something mounts it.
   - **Uplink:** `uplink0` by `60-katmate-uplink.link` on
     `Path=pci-0000:00:04.0` (R3, R6), MAC `38:05:25:34:7c:47`, static
-    `10.3.1.172/24`, gateway and resolver `10.3.1.1`, from the T1
-    `/etc/katmate/vm/netvm.d/uplink` (`6cf06c02…`); removing it returns netVM to
-    DHCP (dhcpcd, `allowinterfaces uplink0`). Config disk at `0x15`
-    (`/run/katmate/cfgdisk/netvm.img`, `e960fadc…`, read-only). **The LAN run is
-    UTP-5:** 100 Mbit/s is the ceiling; the driver reports 1 Gbps at carrier
+    `10.3.1.179/24` since 2026-11-28 (was `10.3.1.172`), gateway and resolver
+    `10.3.1.1`, from the T1 `/etc/katmate/vm/netvm.d/uplink` (changed
+    2026-11-28, hash not read); removing it returns netVM to DHCP (dhcpcd,
+    `allowinterfaces uplink0`), which the LAN no longer serves. Config disk at
+    `0x15` (`/run/katmate/cfgdisk/netvm.img`, changed 2026-11-28, read-only).
+    **The LAN run is UTP-5:** 100 Mbit/s is the ceiling; the driver reports 1 Gbps at carrier
     and downshifts within milliseconds, so read the speed a few seconds later.
   - **In the guest:** dnsmasq answers DNS on the slots (R5, R17, R18; G4);
     networkd disabled; nftables with `slot_guard` (R49, R50, rule 18) and
@@ -218,14 +234,39 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     LV's size: default 10G, a whole number of GiB, refused above the thin
     pool's size and with `--reuse-home`, held by the LV and not by T1;
     `provision` always makes 10G (hs1).
+    `build <layer>` (cu6) builds a layer from its manifest: it runs
+    `katmate-builder-prepare --check`, starts `katmate-builder@<layer>`,
+    blocks, and exits 0 only when the layer is frozen and its meta written; on
+    an interrupt it exits 1 and leaves the build running. There is no
+    `create --from`: a user layer is `build`, then `create --layer`.
     Journal: `journalctl -t katmate-vm`.
+  - **The layer builder (cu6, `e5bd14f`; ADR-043's note of 2026-11-28).**
+    `katmate-builder@.service` (T3), the instance name being the layer; T4
+    helpers `/usr/lib/katmate/katmate-builder-prepare` (`ExecStartPre=+`;
+    `--check <layer>` runs the refusals alone and writes nothing) and
+    `katmate-builder-finish` (`ExecStopPost=+`); the guest program
+    `/usr/lib/katmate/layer-builder/guest.sh` on a read-only disk (moved from
+    `build/`; `build/app-layer-vm.sh` is removed). The data disk is VERSION 2
+    (members `VERSION`, `manifest`); the builder writes
+    `/etc/katmate/run-whitelist` into the layer. Build logs:
+    `/var/log/katmate/builder/<layer>/<UTC stamp>/`, directories 0700, files
+    0600. Measured on MINIS: a web-set build 62–84 s, a two-package build
+    25 s. MINIS has `/etc/katmate/layer/` (empty, `root:root 0755`) and
+    `/var/log/katmate/builder/` (empty, root 0700) since cu6; the test
+    artefacts were removed. Recovery of a held slot 06: *Slot 06 recovery*
+    below.
+  - **`katmate-alloc slot hold|unhold <netvm> <slot> <holder> <link_id>`**
+    (cu6), for reserved slots only; `claim`, `find` and `release` refuse a
+    match on a reserved slot, and `katmate-generate-env` refuses an instance
+    named by a reserved slot's owner.
   - **`/usr/lib/katmate/katmate-t1-read`** `root:root 0755` (cu4, in the
     tree): `<instance>` → `key=value` through `km_t1_read`; `--pairs`.
   - **`/usr/lib/katmate/katmate-generate-menu`** `root:root 0755` (cu5, in
     the tree; was `installer/gen-desktop-entries`): `<t1-vm-dir> <t2-dir>
     <outdir>`, run by `katmate-vm menu` and once by the installer.
-  - **The tree's installed set is 17 files:** `host/usr`'s fourteen (ten in
-    `lib/katmate`, four units; `cp -a`, `installer/install.sh`) and
+  - **The tree's installed set is 21 files:** `host/usr`'s eighteen
+    (thirteen under `lib/katmate`, `layer-builder/guest.sh` among them, and
+    five units; `cp -a`, `installer/install.sh`) and
     `ping-client`, `katmate-alloc`, `katmate-vm` (against that build output).
   - **`/etc/sudoers.d/katmate-launch`** `root:root 0440`, `ebfb91fe…`, staged
     in the Acer's ignored `local/etc/sudoers.d/` (HOST-CONFIG § 13).
@@ -244,6 +285,35 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
 
 - **Disk chain**: three-level LVM-thin chain proven live through a full
   boot/render/shutdown cycle.
+
+## Deploying host files by hand
+
+The form used for a change to `/usr/lib/katmate/` or a unit on MINIS between
+installs (cu6). Every ssh script runs with `-o ConnectTimeout=10`.
+
+1. Sync with the rsync form of record (*Dev access to MINIS*), dry run
+   (`-an --itemize-changes`) first.
+2. For a Rust change, `cargo build --release` on MINIS, then `strings <bin> |
+   grep` for a string new in the change: rsync preserves mtime, so cargo may
+   skip the rebuild and the old binary is what gets installed.
+3. Copy the installed versions to `~/katmate-dev/<session>/prev/` first.
+4. Install with `sudo -n install -o root -g root -m <mode>`.
+5. Read back the sha256 of every installed file against the tree (or the
+   build output).
+6. `sudo -n systemctl daemon-reload` when a unit changed.
+
+## Slot 06 recovery
+
+For a build that leaves slot 06 held (`katmate-builder-finish` releases only
+what its own invocation recorded):
+
+```
+sudo /usr/lib/katmate/katmate-alloc slot list netvm
+sudo systemctl is-active katmate-builder@LAYER.service    # must not be active
+sudo /usr/lib/katmate/ping-client netcfg-remove 3 206     # only if a REMOVE failed
+sudo rm -f /run/katmate/link/netvm/06/appvm               # a stale node; finish never removes one it did not bind
+sudo /usr/lib/katmate/katmate-alloc slot unhold netvm 06 builder_LAYER 206
+```
 
 ## Release run
 
@@ -267,9 +337,9 @@ git tag -s -u 3F49AE514562ACD3FF9D6049F8841B7B3D3AB436 -m "KatMate OS v0.2.0-bet
 git tag -v v0.2.0-beta
 mkdir -p ~/release-v0.2.0-beta
 git -c tar.umask=0022 archive --format=tar.gz --prefix=katmate-os-v0.2.0-beta/ -o ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz v0.2.0-beta
-rsync -a --delete --exclude=.git/ --exclude=trixie-build/ --exclude=out/ --exclude=agent/target/ --exclude=git-cli.txt ~/katmate-os/ host@10.3.1.3:/home/host/katmate-build/
-ssh host@10.3.1.3 mkdir -p /home/host/release-v0.2.0-beta/in
-scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.3:/home/host/release-v0.2.0-beta/in/
+rsync -a --delete --exclude=.git/ --exclude=trixie-build/ --exclude=out/ --exclude=agent/target/ --exclude=git-cli.txt ~/katmate-os/ host@10.3.1.171:/home/host/katmate-build/
+ssh host@10.3.1.171 mkdir -p /home/host/release-v0.2.0-beta/in
+scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/host/release-v0.2.0-beta/in/
 ```
 
 **2. MINIS: medium, images, release set.** In this order:
@@ -322,11 +392,11 @@ nothing is signed after a failed step.
 
 ```
 cd ~/katmate-os && git tag -v v0.2.0-beta \
-  && scp host@10.3.1.3:/home/host/release-v0.2.0-beta/out/SHA256SUMS ~/release-v0.2.0-beta/SHA256SUMS \
+  && scp host@10.3.1.171:/home/host/release-v0.2.0-beta/out/SHA256SUMS ~/release-v0.2.0-beta/SHA256SUMS \
   && cd ~/release-v0.2.0-beta && sha256sum -c --ignore-missing SHA256SUMS \
   && gpg --local-user 3F49AE514562ACD3FF9D6049F8841B7B3D3AB436 --armor --detach-sign --output SHA256SUMS.asc SHA256SUMS \
   && gpg --verify SHA256SUMS.asc SHA256SUMS
-scp ~/release-v0.2.0-beta/SHA256SUMS.asc host@10.3.1.3:/home/host/release-v0.2.0-beta/
+scp ~/release-v0.2.0-beta/SHA256SUMS.asc host@10.3.1.171:/home/host/release-v0.2.0-beta/
 ```
 
 Expected: `katmate-os-v0.2.0-beta.tar.gz: OK`, then a good signature from
@@ -341,7 +411,7 @@ after the write. The gate installs from them before anything is published.
 The upload took about two hours on the lab's LTE uplink.
 
 ```
-rsync -a --partial --progress host@10.3.1.3:/home/host/release-v0.2.0-beta/out/ ~/release-v0.2.0-beta/out/
+rsync -a --partial --progress host@10.3.1.171:/home/host/release-v0.2.0-beta/out/ ~/release-v0.2.0-beta/out/
 cd ~/release-v0.2.0-beta/out && cmp SHA256SUMS ../SHA256SUMS && sha256sum -c SHA256SUMS && cp ../SHA256SUMS.asc . && gpg --verify SHA256SUMS.asc SHA256SUMS
 cd ~/katmate-os && git push origin v0.2.0-beta
 gh release create v0.2.0-beta --repo KatMate/katmate-os --verify-tag --draft --prerelease --title "KatMate OS v0.2.0-beta" --notes-file ~/Claude.assistent/beta-notes.md ~/release-v0.2.0-beta/out/*

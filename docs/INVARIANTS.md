@@ -454,3 +454,23 @@ that found nothing** — make the condition true on purpose and see it noticed.
   `-o APT::Cache::ShowDependencyType=true`. `--installed` on a virtual package
   prints only `<name>`. Sources: `appweb-m2-report.md` § 11,
   `appweb-m1-rerun-report.md` § S5.4.
+- **QEMU exits 0 on the SIGTERM of a `RuntimeMaxSec=` timeout,** so its exit
+  status cannot tell a timeout from a clean end; `SERVICE_RESULT=timeout` in
+  `ExecStopPost=` does. `katmate-builder-finish` requires
+  `SERVICE_RESULT=success` besides exit 0 (ADR-043's note of 2026-11-28).
+  (cu6, 2026-11-28, MINIS)
+- **After a refused `ExecStartPre=`, `ExecStopPost=` still runs, with
+  `EXIT_CODE` and `EXIT_STATUS` unset.** Under `set -u` a stop-post helper
+  reads them with a default, as `katmate-builder-finish` does
+  (`${EXIT_CODE-}`). (cu6, 2026-11-28, MINIS)
+- **bash drops NUL bytes:** `read` silently, `$(…)` with only a stderr
+  warning, so a reader's parsed value can differ from the file's bytes
+  (`cid = 2\03` reads as `23`). A reader that must not accept it checks for a
+  NUL first, as the manifest reader does since cu6 (open problem #72). (cu6,
+  2026-11-28)
+- **An apostrophe inside a `"${v:-…}"` default opens a single quote;**
+  `bash -n` catches it. (cu6, 2026-11-28)
+- **A unit's QEMU console is selected exactly by
+  `journalctl _SYSTEMD_INVOCATION_ID=<id> SYSLOG_IDENTIFIER=qemu-system-x86_64`.**
+  `_COMM` is truncated to `qemu-system-x86` (15 characters; the `pgrep -x`
+  entry above), so a match on it is not exact. (cu6, 2026-11-28, MINIS)

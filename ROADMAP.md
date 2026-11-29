@@ -191,6 +191,12 @@ depends on that daemon staying alive.
    host keeps no network. It has not run: the gate is a Cubi install from
    the first release, which needs that release built on MINIS first. The
    text above is left as written.**]**
+   **[Note 2026-11-28: the layer builder ([ADR-043](docs/adr/ADR-043.md))
+   shipped in cu6** (`e5bd14f`; gates B2–B4 passed on MINIS). Before the next
+   release: on-device default layers, built at first boot (cu7, gate B1 on
+   the Cubi); the next release is cu6 + cu7. The Windows subsystem
+   ([ADR-044](docs/adr/ADR-044.md)) comes after it, in the release after
+   next. The text above is left as written.**]**
 
 **Alpha integration** (operator ruling, 2026-09-21). A pre-loaded desktop —
 web, office/work, vault and personal AppVMs plus netVM — launched from a

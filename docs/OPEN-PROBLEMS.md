@@ -15,8 +15,11 @@ repository.
 4. **SSH open on MINIS host** (dev convenience; SECURITY-MODEL gap 4). Fix
    identified, not applied: restrict to the LAN on the host uplink, the USB-NIC
    `enp195s0f3u1u1` (`enp1s0` is gone, the RTL8125 is in vfio):
-   `iif <uplink> ip saddr 10.3.1.0/24`, or `ListenAddress 10.3.1.3`, so sshd
-   is not reachable through the ProtonVPN tunnel. Removed before release.
+   `iif <uplink> ip saddr 10.3.1.0/24`, or `ListenAddress 10.3.1.171`
+   (MINIS's address since 2026-11-28; it was `10.3.1.3`), so sshd is not
+   reachable through the ProtonVPN tunnel. A dev-NIC firewall that allows only
+   the Acer (`10.3.1.3` since 2026-11-28) is still to do. Removed before
+   release.
 
 5. **ext4 lazy-init warning on vda.** `EXT4-fs error (vda) ... bad block bitmap
    checksum` from `ext4lazyinit` at boot. Cosmetic on a disposable delta;
@@ -282,7 +285,8 @@ repository.
 
 55. **An AppVM reaches the host's own LAN address (development configuration
    only).** The product host has no NIC of its own. On MINIS the dev NIC
-   `10.3.1.3` shares the LAN with netVM's uplink ([ADR-037](adr/ADR-037.md) G5; R99). The host's
+   `10.3.1.171` (since 2026-11-28; was `10.3.1.3`) shares the LAN with
+   netVM's uplink ([ADR-037](adr/ADR-037.md) G5; R99). The host's
    `inet filter input` accepts ICMP and TCP 22 (sshd, #4) and rejects or drops
    the rest (`wp-0929e`'s P-check). **Open, undecided:** a host drop for netVM's
    uplink address, or a netVM `forward` drop for segment → host LAN address.
@@ -362,7 +366,11 @@ repository.
    `ISO_VALID_UNTIL`). The `v0.2.0-beta` run met the window: its medium was
    built 2026-10-23 and released 2026-10-24 (68 and 67 days left). The next
    release run needs a keyring in which those keys reach past its date plus
-   60 days. A constraint on the release date, not a defect. The 60 is
+   60 days. **Read 2026-11-28:** `core` still ships `archlinux-keyring
+   20260909`; `539DFD48135182EF` and its subkey `A85E811EB4CA2E08` still
+   expire 2026-12-31. The upstream commit *"Extend expiry of juergen's"*
+   (2026-11-23) is not yet in a release, and the next release run waits for
+   it. A constraint on the release date, not a defect. The 60 is
    duplicated in the two scripts by operator ruling (2026-10-23); it moves to
    `build/lib.sh` with the next change to `build/iso.sh`. Source:
    `iso1-report.md` H3.7, `rel1-report.md` §5, `rel2-report.md`.
@@ -382,19 +390,6 @@ repository.
    filesystem that resolves to no disk. Source: `iso1-report.md` H2.6, H3.5;
    the Cubi gate of 2026-10-30.
 
-69. **The canonical `MANIFEST_SHA256` path has not run.** cu1 changed
-    `build/app-layer-vm.sh` after its last build so that the meta records the
-    hash of the host's canonical package list — the bytes written to the
-    builder's data disk — instead of the manifest file. The three `_cu1`
-    metas were rewritten by hand from each run's data disk. The changed code
-    first runs at the next build. Closes with ADR-043's gate B2.
-
-70. **The layer builder is dev scaffolding.** `build/app-layer-vm.sh`
-    (`57f6a22`) runs the builder as transient `systemd-run` units, with
-    slot 06's values as static constants and `KMB_WORK` required. ADR-043's
-    decision 3 — a T3 unit template, a T4 program, slot 06 reserved — is not
-    implemented.
-
 71. **A layer rebuild leaves no supported way to renew the instances on it.**
     An instance's qcow2 delta backs onto its layer LV, so rebuilding the layer
     invalidates every delta over it. `katmate-vm` has no operation that renews
@@ -407,3 +402,23 @@ repository.
     removed before the layers and made again by hand in `make_delta`'s form,
     T1 files and homes kept (operator ruling, rel2 D2). Source:
     `rel2-report.md` D2.
+
+72. **Bash readers drop NUL bytes.** `km_flat_read` (T1, `.d/uplink`) drops a
+    NUL silently, and the parsed value changes: `cid = 2\03` reads as `23`.
+    `km_meta_get` and `km_meta_require` (T2 metas, owner files, nic labels)
+    drop it with only a stderr warning. For an owner file, `katmate-alloc`
+    (Rust) keeps the NUL and refuses the name, while `katmate-generate-env`
+    reads `app_w\0eb` as `app_web`. Since cu6 the manifest reader refuses a
+    NUL; the others are unchanged.
+
+73. **Build logs are not rotated.** `/var/log/katmate/builder/` grows by one
+    directory per build, about 170 KB each.
+
+74. **cu6 branches not yet run on a host.** The generator's reserved-slot
+    refusal; the builder's stale-`appvm`-node refusal and its hold release
+    (fixtures only); `katmate-vm build`'s "unit is activating" refusal.
+    `app_web`'s next start is the generator's regression.
+
+75. **Refused builds stay failed units.** `katmate-builder@` units that were
+    refused or failed stay in `systemctl --failed` by ruling, so a health
+    check that expects no failed units reads them.
