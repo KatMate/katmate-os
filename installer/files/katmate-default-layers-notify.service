@@ -1,0 +1,13 @@
+# katmate-default-layers-notify.service — show the default layers' status once
+#
+# Installed beside katmate-default-layers-notify.path in /etc/systemd/user/.
+# Started by that path unit on each change of the status, and once by sway at
+# login (desktop/sway/config). Not enabled itself: started at default.target,
+# it would run before sway and swaync exist.
+[Unit]
+Description=KatMate: show the default layers' status
+ConditionUser=!@system
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/km-default-layers-notify

@@ -163,8 +163,19 @@ cp /run/resolv.conf "$T/run/resolv.conf"
 
 netc before-update
 phase apt-update
-chroot_run "$T" apt-get update
+rc=0
+chroot_run "$T" apt-get update || rc=$?
 netc after-update
+printf 'KMB-APT-UPDATE rc=%s\n' "$rc"
+(( rc == 0 )) || exit "$rc"
+# apt-get update can exit 0 with no mirror reached. The foundation ships its
+# lists empty, so a Packages list here was fetched by this build; without one
+# the failure is apt-update's, the network phase katmate-default-layers stops
+# on (cu7b ruling P3).
+lists=("$T"/var/lib/apt/lists/*_Packages)
+[[ -e "${lists[0]}" ]] \
+  || die "apt-get update exited 0, and no *_Packages list exists under /var/lib/apt/lists: no mirror was reached"
+printf 'KMB-APT-LISTS %s\n' "${#lists[@]}"
 phase apt-install
 chroot_run "$T" apt-get install -y "${PKGS[@]}"
 netc after-install

@@ -1,0 +1,22 @@
+# katmate-default-layers-notify.path — the default layers' status, shown as
+# notifications in the desktop session
+#
+# Installed by the installer as /etc/systemd/user/katmate-default-layers-notify.path
+# and enabled for every user with `systemctl --global enable`, as
+# waypipe-client.service is. katmate-default-layers (root) rewrites the status
+# by rename at each change. PathModified= fires on a change after the user
+# manager started, never for the state already there (systemd.path(5)), so
+# the state at login is shown by sway, which starts the service once
+# (desktop/sway/config).
+[Unit]
+Description=KatMate: watch the default layers' status
+# The greeter's user manager has no desktop to show anything on
+# (waypipe-client.service).
+ConditionUser=!@system
+
+[Path]
+PathModified=/run/katmate/default-layers/status
+Unit=katmate-default-layers-notify.service
+
+[Install]
+WantedBy=default.target

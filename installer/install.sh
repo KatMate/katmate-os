@@ -6,10 +6,15 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 #
 # Installs the alpha system from a signed release onto a fresh disk: the Arch
-# host, the desktop, netVM and the five alpha AppVMs (ADR-020; operator
-# rulings of 2026-10-05; app_sandbox, 2026-10-06). It builds nothing. The guest images, their T2
-# metadata, the kernels and the host binaries come prebuilt from the release,
-# and every one of them is checked against the signed SHA256SUMS before use.
+# host, the desktop, netVM, and the T1 files of the five alpha AppVMs
+# (ADR-020; operator rulings of 2026-10-05; app_sandbox, 2026-10-06). It
+# builds nothing. The foundation and netVM images, their T2 metadata, the
+# kernels and the host binaries come prebuilt from the release, and every one
+# of them is checked against the signed SHA256SUMS before use. The default
+# layers (web, office, vault) are not in the release: the installed host
+# builds them from its T3 manifests at first boot, once netVM has a network,
+# and provisions the AppVMs on them (katmate-default-layers.service, ADR-043
+# decision 10). An offline host has no AppVMs until then.
 #
 # Run it from the verified release archive (docs/INSTALL.md), as root, on the
 # Arch live ISO, with a network (pacstrap; and the release itself when its
@@ -40,6 +45,11 @@ VG=vg0
 POOL=vm_pool            # build/config.sh POOL (operator ruling R5)
 NETVM_MARGIN_MB=1024    # free extents left in vg0 beside netVM's linear LV (R6)
 POOL_SLACK_MB=8192      # pool room above the images' allocated size
+# Pool room for the three default layers built at first boot, as thin
+# snapshots of the foundation: three times what one web-set build added to
+# vm_pool (856 MiB, its home's 76 MiB excluded), rounded up to a GiB (cu7b T2
+# on MINIS, 2026-11-29; operator ruling 8).
+LAYER_RESERVE_MB=3072
 
 # ---------------------------------------------------------------------------
 
@@ -364,18 +374,17 @@ while read -r f lv kind bytes mode alloc rest; do
   IMG_FILES+=("$f"); IMG_LV[$f]="$lv"; IMG_KIND[$f]="$kind"; IMG_BYTES[$f]="$bytes"; IMG_MODE[$f]="$mode"
   if [[ "$kind" == thin ]]; then THIN_ALLOC=$(( THIN_ALLOC + alloc )); else NETVM_BYTES=$(( NETVM_BYTES + bytes )); fi
 done < "$(rel_path images.list)"
-# The set is fixed: the units and metas name these LVs.
-for want in "foundation.img.zst vm_tpl_foundation thin ro" "app-web.img.zst vm_app_web thin ro" \
-            "app-office.img.zst vm_app_office thin ro" "app-vault.img.zst vm_app_vault thin ro" \
-            "netvm.img.zst vm_sys_netvm linear rw"; do
+# The set is fixed: the units and metas name these LVs. The default layers
+# are built on the device (ADR-043 decision 10), so no layer image ships.
+for want in "foundation.img.zst vm_tpl_foundation thin ro" "netvm.img.zst vm_sys_netvm linear rw"; do
   read -r f lv kind mode <<<"$want"
   [[ "${IMG_LV[$f]:-}" == "$lv" && "${IMG_KIND[$f]}" == "$kind" && "${IMG_MODE[$f]}" == "$mode" ]] \
     || die "images.list does not carry $f as $lv ($kind, $mode)."
 done
-(( ${#IMG_FILES[@]} == 5 )) || die "images.list carries ${#IMG_FILES[@]} images, expected 5."
+(( ${#IMG_FILES[@]} == 2 )) || die "images.list carries ${#IMG_FILES[@]} images, expected 2."
 THIN_ALLOC_MB=$(( THIN_ALLOC / 1024 / 1024 + 1 ))
 NETVM_MB=$(( (NETVM_BYTES + 1024 * 1024 - 1) / 1024 / 1024 ))
-echo "Images: 5; ${THIN_ALLOC_MB} MiB allocated in the thin pool after import; netVM ${NETVM_MB} MiB linear."
+echo "Images: 2; ${THIN_ALLOC_MB} MiB allocated in the thin pool after import; netVM ${NETVM_MB} MiB linear."
 
 # ---------------------------------------------------------------------------
 # RAM (operator ruling, 2026-10-05, part 3): before anything touches a disk
@@ -644,17 +653,17 @@ TMETA_MB=$(( (REST_MB - NETVM_MB - NETVM_MARGIN_MB) / 100 ))
 (( TMETA_MB < 64 ))    && TMETA_MB=64
 (( TMETA_MB > 1024 ))  && TMETA_MB=1024
 POOL_EST_MB=$(( REST_MB - NETVM_MB - NETVM_MARGIN_MB - 2 * TMETA_MB ))
-POOL_NEED_MB=$(( THIN_ALLOC_MB + POOL_SLACK_MB ))
+POOL_NEED_MB=$(( THIN_ALLOC_MB + LAYER_RESERVE_MB + POOL_SLACK_MB ))
 
 (( POOL_EST_MB >= POOL_NEED_MB )) \
-  || die "Not enough space for the thin pool: about ${POOL_EST_MB} MiB, and the images need ${THIN_ALLOC_MB} MiB plus ${POOL_SLACK_MB} MiB of room. Use a larger disk."
+  || die "Not enough space for the thin pool: about ${POOL_EST_MB} MiB, and the images need ${THIN_ALLOC_MB} MiB, the default layers built at first boot ${LAYER_RESERVE_MB} MiB, plus ${POOL_SLACK_MB} MiB of room. Use a larger disk."
 
 echo ""
 echo "Layout:"
 echo "  EFI:        512M"
 echo "  vg0/root:   ${ROOT_GB}G"
 echo "  vg0/swap:   ${SWAP_GB}G"
-echo "  vg0/${POOL}: ~$(( POOL_EST_MB / 1024 ))G thin pool (metadata ${TMETA_MB}M): images ${THIN_ALLOC_MB}M, ${#T1_APP[@]} home LVs (katmate-vm provision)"
+echo "  vg0/${POOL}: ~$(( POOL_EST_MB / 1024 ))G thin pool (metadata ${TMETA_MB}M): images ${THIN_ALLOC_MB}M; at first boot the default layers (${LAYER_RESERVE_MB}M reserved) and ${#T1_APP[@]} home LVs"
 echo "  vg0/vm_sys_netvm: ${NETVM_MB}M linear, plus ${NETVM_MARGIN_MB}M left free"
 echo ""
 read -rp "WIPE $DISK and apply this layout — everything on it will be erased (yes/no): " CONFIRM
@@ -814,10 +823,6 @@ chmod 440 /mnt/etc/sudoers.d/10-wheel
 # pool; that is sound only because an unprovisioned thin block reads as
 # zeros. netVM's linear LV is written in full: skipped blocks there would
 # keep whatever the disk held, and the read-back would refuse it.
-#
-# The app layers arrive as full images and become standalone thin LVs, not
-# thin snapshots of the foundation (operator ruling R4: delta export is
-# post-alpha). Nothing at launch reads the snapshot origin.
 
 log "Guest images"
 
@@ -849,7 +854,7 @@ import_image() {
   echo "  $f -> $dev ($bytes bytes, $kind, $mode), read back equal"
 }
 
-for f in foundation.img.zst app-web.img.zst app-office.img.zst app-vault.img.zst netvm.img.zst; do
+for f in foundation.img.zst netvm.img.zst; do
   import_image "$f"
 done
 
@@ -862,13 +867,9 @@ log "T2 metadata and kernels"
 KS=/mnt/var/lib/katmate
 install -d -m 0755 "$KS" "$KS/kernels" "$KS/netvm" "$KS/instances"
 
-# The release's shipped set of layers (prebuilt until ADR-043 gate B1), not
-# a rule about which layers may exist: an instance's manifest names any layer
-# that has a meta (ADR-043 §7). make-release.sh's APP_TYPES is the same set.
-for m in foundation.meta app-web.meta app-office.meta app-vault.meta; do
-  rel_check "$m"
-  install -m 0644 "$(rel_path "$m")" "$KS/$m"
-done
+# No layer meta ships: katmate-builder-finish writes each one at first boot.
+rel_check foundation.meta
+install -m 0644 "$(rel_path foundation.meta)" "$KS/foundation.meta"
 install -m 0644 "$(rel_path netvm.meta)" "$KS/netvm/netvm.meta"
 rel_check netvm-vmlinuz
 rel_check netvm-initrd.img
@@ -884,9 +885,6 @@ meta() { rel_env_get "$1" "$2"; }
   || die "netvm.meta names other paths or another LV than this installer placed."
 [[ "$(meta "$KS/foundation.meta" FOUNDATION_LV)" == "$VG/vm_tpl_foundation" ]] \
   || die "foundation.meta does not name $VG/vm_tpl_foundation."
-for t in web office vault; do
-  [[ "$(meta "$KS/app-$t.meta" APP_LV)" == "$VG/vm_app_$t" ]] || die "app-$t.meta does not name $VG/vm_app_$t."
-done
 
 # The shared MicroVM kernel and its provenance sidecar (ADR-034: verification
 # happens at install). A sidecar must describe this kernel; an absent one is
@@ -963,6 +961,10 @@ for f in "$TREE"/manifests/*.toml; do
   LAYERN=$((LAYERN + 1))
 done
 echo "  $LAYERN T3 layer manifests in /usr/lib/katmate/layer, root:root 0644"
+# The user's layer manifests (T1, ADR-043 §6): the directory, empty. The
+# builder's logs, root only, as katmate-builder-prepare makes them.
+install -d -m 0755 -o root -g root /mnt/etc/katmate/layer
+install -d -m 0700 -o root -g root /mnt/var/log/katmate /mnt/var/log/katmate/builder
 
 rel_check ping-client
 rel_check katmate-alloc
@@ -1001,21 +1003,14 @@ chmod 0440 /mnt/etc/sudoers.d/katmate-launch
 
 # The GUI path's host end, for every user's manager (R12; HOST-CONFIG §11).
 install -D -m 0644 "$TREE/installer/files/waypipe-client.service" /mnt/etc/systemd/user/waypipe-client.service
+# The first boot's layer builds as notifications (cu7): the path unit is
+# enabled globally by postinstall.sh, the service is started by it and by sway.
+install -m 0644 -t /mnt/etc/systemd/user/ \
+  "$TREE/installer/files/katmate-default-layers-notify.path" \
+  "$TREE/installer/files/katmate-default-layers-notify.service"
 
-# ---------------------------------------------------------------------------
-# Home LVs and instance deltas (operator ruling R7; cu4 ruling 9)
-# ---------------------------------------------------------------------------
-# katmate-vm provision makes each class = app instance's home LV and delta in
-# the form of record (docs/DEV-ENV.md) from the T1 file seeded above, and never
-# writes T1. It runs in the target, where its helpers, T1 and T2 are at their
-# own paths; vg0 and its pool are the same inside and out.
-
-log "Home LVs and instance deltas"
-
-for inst in "${T1_APP[@]}"; do
-  arch-chroot /mnt /usr/lib/katmate/katmate-vm provision "$inst" \
-    || die "katmate-vm provision $inst failed (lines above)."
-done
+# The home LVs and deltas are not made here: katmate-default-layers.service
+# provisions each class = app instance once its layer is built on the device.
 
 # ---------------------------------------------------------------------------
 # Desktop (desktop/README.md, Deployment; operator rulings R13, R14)
@@ -1046,13 +1041,15 @@ install -m 0644 -D -t /mnt/etc/xdg/waybar/svg/ "$DT/waybar/svg/no1-right.svg" \
   "$DT/waybar/svg/no1-cut-br.svg" "$DT/waybar/svg/katmate-mark.svg"
 install -m 0644 -D "$DT/fuzzel/fuzzel.ini" /mnt/usr/share/katmate/fuzzel/fuzzel.ini
 # The entries are state (katmate-vm menu rewrites them on every create and
-# delete); generated once here, after every provision.
+# delete, and after each layer built at first boot). Generated once here, with
+# no instance provisioned yet, so only the AppVMs entry is written.
 install -d -m 0755 /mnt/var/lib/katmate/desktop
 "$TREE/host/usr/lib/katmate/katmate-generate-menu" \
   /mnt/etc/katmate/vm /mnt/var/lib/katmate \
   /mnt/var/lib/katmate/desktop/applications || die "the launcher's desktop entries were not generated"
 install -m 0755 -D -t /mnt/usr/local/bin/ \
-  "$DT/bin/km-launch" "$DT/bin/km-menu" "$DT/bin/km-shot" "$DT/bin/sway-session" "$DT/bin/sway-quiet"
+  "$DT/bin/km-launch" "$DT/bin/km-menu" "$DT/bin/km-shot" "$DT/bin/sway-session" "$DT/bin/sway-quiet" \
+  "$DT/bin/km-default-layers-notify"
 install -m 0644 -D -t /mnt/usr/share/backgrounds/katmate/ "$DT"/wallpapers/*.jpg
 
 install -m 0644 -D "$DT/greetd/config.toml" /mnt/etc/greetd/config.toml
@@ -1174,19 +1171,16 @@ fi
 # No network profile on the host (R11).
 [[ -z "$(ls -A /mnt/etc/systemd/network 2>/dev/null)" ]] || die "/etc/systemd/network on the target is not empty: the host keeps no network profile"
 
-# The alpha's KatMate set; the instance lists from installer/t1 (cu4 ruling 9).
-CHECK_LVS=(vm_tpl_foundation vm_app_web vm_app_office vm_app_vault vm_sys_netvm)
+# The alpha's KatMate set; the T1 list from installer/t1 (cu4 ruling 9). The
+# layers, homes and deltas are made at first boot, not here.
+CHECK_LVS=(vm_tpl_foundation vm_sys_netvm)
 CHECK_FILES=()
 for i in "${T1_ALL[@]}"; do CHECK_FILES+=("/mnt/etc/katmate/vm/$i.toml"); done
-for i in "${T1_APP[@]}"; do
-  CHECK_LVS+=("vm_${i}_home")
-  CHECK_FILES+=("/mnt/var/lib/katmate/instances/$i.qcow2")
-done
 for lv in "${CHECK_LVS[@]}"; do
   lvs "$VG/$lv" >/dev/null 2>&1 || die "LV $VG/$lv missing"
 done
 for f in "${CHECK_FILES[@]}" \
-         /mnt/var/lib/katmate/{foundation,app-web,app-office,app-vault}.meta \
+         /mnt/var/lib/katmate/foundation.meta \
          /mnt/usr/lib/katmate/layer/{web,office,vault}.toml \
          /mnt/var/lib/katmate/netvm/{netvm.meta,vmlinuz,initrd.img} \
          "/mnt/var/lib/katmate/kernels/$KERNEL_FILE" \
@@ -1196,16 +1190,24 @@ for f in "${CHECK_FILES[@]}" \
          /mnt/etc/sway/config /mnt/etc/sway/outputs.conf /mnt/etc/sway/config.d/10-keyboard.conf \
          /mnt/etc/greetd/config.toml /mnt/etc/greetd/sessions/sway.desktop \
          /mnt/usr/share/katmate/fuzzel/fuzzel.ini /mnt/usr/local/bin/km-menu \
+         /mnt/usr/local/bin/km-default-layers-notify \
          /mnt/usr/share/plymouth/themes/katmate/katmate.plymouth; do
   [[ -f "$f" ]] || die "missing on the target: ${f#/mnt}"
 done
+for d in "/mnt/etc/katmate/layer 0:0 755" "/mnt/var/log/katmate/builder 0:0 700"; do
+  read -r p want_owner want_mode <<<"$d"
+  [[ -d "$p" && ! -L "$p" && "$(stat -c '%u:%g %a' "$p")" == "$want_owner $want_mode" ]] \
+    || die "${p#/mnt} on the target is not a $want_owner $want_mode directory"
+done
 # Enablement as systemd reads it, not as symlinks this script guesses at.
-for u in greetd.service katmate-sys-driver@netvm.service; do
+for u in greetd.service katmate-sys-driver@netvm.service katmate-default-layers.service; do
   [[ "$(arch-chroot /mnt systemctl is-enabled "$u" 2>/dev/null || true)" == enabled ]] \
     || die "$u is not enabled on the target"
 done
-[[ "$(arch-chroot /mnt systemctl --global is-enabled waypipe-client.service 2>/dev/null || true)" == enabled ]] \
-  || die "waypipe-client.service is not enabled globally on the target"
+for u in waypipe-client.service katmate-default-layers-notify.path; do
+  [[ "$(arch-chroot /mnt systemctl --global is-enabled "$u" 2>/dev/null || true)" == enabled ]] \
+    || die "$u is not enabled globally on the target"
+done
 [[ "$(rel_env_get /mnt/var/lib/katmate/netvm/netvm.meta NETVM_ROOT_UNLOCKED)" == no ]] \
   || die "netvm.meta on the target does not record NETVM_ROOT_UNLOCKED=no"
 

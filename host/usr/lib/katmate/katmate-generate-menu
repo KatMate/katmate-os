@@ -12,6 +12,11 @@
 # for its AppVM list. No class = app instance is a valid set: only the AppVMs
 # entry is written.
 #
+# An instance without its delta (<t2-dir>/instances/<instance>.qcow2) is not
+# provisioned yet, and is skipped with one journal line (cu7 ruling 6): its
+# layer may still be building at first boot. An instance with a delta whose
+# layer has no meta is still a refusal of the whole set.
+#
 # Run by katmate-vm menu into a fresh directory that it then swaps in, and by
 # the installer into the target. Exit: 0 written, 1 refused (the message says
 # why), 2 usage.
@@ -19,6 +24,15 @@
 set -euo pipefail
 
 die() { printf '[katmate-generate-menu] FATAL: %s\n' "$*" >&2; exit 1; }
+
+# katmate-vm keeps this program's stderr only when it fails, so a skip is
+# also sent to the journal itself.
+LOGGER=/usr/bin/logger
+skip() {
+    printf '[katmate-generate-menu] %s\n' "$*" >&2
+    "$LOGGER" -t katmate-generate-menu -- "$*" \
+        || printf '[katmate-generate-menu] WARNING: logger failed; this line is not in the journal\n' >&2
+}
 
 (( $# == 3 )) || { echo "usage: katmate-generate-menu <t1-vm-dir> <t2-dir> <outdir>" >&2; exit 2; }
 T1_DIR="$1"
@@ -35,7 +49,7 @@ source "$LIB"
 
 # Prints "<instance> <app>" lines, in instance name order and RUN order.
 read_apps() {
-    local f line inst layer meta app
+    local f line inst layer meta app delta
     local -a run=()
     local -A t1=()
     for f in "$T1_DIR"/*.toml; do
@@ -47,6 +61,11 @@ read_apps() {
         layer="${t1[manifest]-}"
         [[ "$layer" =~ $KM_LAYER_NAME_RE ]] \
             || die "$T1_DIR/$inst.toml: manifest='$layer' does not match $KM_LAYER_NAME_RE"
+        delta="$T2_DIR/instances/$inst.qcow2"
+        if [[ ! -e "$delta" && ! -L "$delta" ]]; then
+            skip "$inst: no delta $delta, so not provisioned: no entries"
+            continue
+        fi
         meta="$T2_DIR/app-$layer.meta"
         km_meta_open "$meta"
         # read_apps runs in $(…), where set -e does not hold: exit explicitly.

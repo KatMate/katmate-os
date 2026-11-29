@@ -1,0 +1,34 @@
+# katmate-default-layers.service — the release's layers, built on the device
+# (ADR-043 decision 10)
+#
+# T3 (ADR-030 §2). ExecStart= is the T4 helper, which builds every T3 layer
+# without a meta and provisions its instances through katmate-vm (ADR-032,
+# note of 2026-11-29), and keeps its status in
+# /run/katmate/default-layers/status for the desktop's notifications. Enabled
+# by the installer; once every layer has a meta, a run is a no-op.
+#
+# DefaultDependencies=no keeps multi-user.target from waiting for the builds:
+# a target orders itself after what it wants only when that unit has default
+# dependencies (systemd.target(5)). The builds take minutes, up to the
+# builder's 60-minute ceiling per layer. Ordered after netVM, never pulling it
+# in: a netVM disabled by the operator stays down across a reboot, and the
+# helper's readiness check fails loudly when there is something to build.
+
+[Unit]
+Description=KatMate: default layers built on the device
+DefaultDependencies=no
+Requires=sysinit.target
+After=sysinit.target basic.target katmate-sys-driver@netvm.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/katmate/katmate-default-layers
+TimeoutStartSec=infinity
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

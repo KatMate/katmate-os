@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# km-default-layers-notify — the default layers' status as a desktop
+# notification. Requires: libnotify (notify-send) swaync systemd (busctl)
+#
+# Run by katmate-default-layers-notify.service: on each change of the status,
+# and once at login (sway starts it). It reads the file katmate-default-layers
+# writes as root, and never sources it. A run that had nothing to do shows
+# nothing. The first time this session sees a run, the run's summary is
+# shown; after that, each new event (the file's SEQ). What was shown is kept
+# in $XDG_RUNTIME_DIR.
+#
+# It waits, bounded, until org.freedesktop.Notifications has an owner, and
+# asks the bus itself: notify-send would start a notification daemon by D-Bus
+# activation, and one started before sway exports WAYLAND_DISPLAY does not
+# start (swaync.service's ConditionEnvironment=WAYLAND_DISPLAY).
+
+set -u
+
+STATUS=/run/katmate/default-layers/status
+WAIT_SECS=30
+SEEN="${XDG_RUNTIME_DIR:?XDG_RUNTIME_DIR is not set}/katmate-default-layers-notify.seen"
+
+get() { sed -n "s/^$1=//p" "$STATUS" | head -n 1; }
+
+[[ -f "$STATUS" ]] || exit 0
+state="$(get STATE)"
+[[ -n "$state" && "$state" != nothing ]] || exit 0
+run="$(get RUN)"
+seq="$(get SEQ)"
+
+seen_run=""
+seen_seq=""
+if [[ -f "$SEEN" ]]; then read -r seen_run seen_seq <"$SEEN"; fi
+if [[ "$seen_run" != "$run" ]]; then
+    body="$(get SUMMARY)"
+elif [[ "$seq" =~ ^[0-9]+$ && "$seen_seq" =~ ^[0-9]+$ ]] && (( seq > seen_seq )); then
+    body="$(get EVENT)"
+else
+    exit 0
+fi
+urgency=normal
+if [[ "$(get URGENCY)" == critical ]]; then urgency=critical; fi
+
+# The bus driver answers; nothing is activated by asking it.
+owned() {
+    answer="$(busctl --user --auto-start=no call org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus NameHasOwner s org.freedesktop.Notifications 2>&1)"
+    [[ "$answer" == "b true" ]]
+}
+answer=""
+deadline=$(( SECONDS + WAIT_SECS ))
+until owned; do
+    if (( SECONDS >= deadline )); then
+        logger -t km-default-layers-notify -- "org.freedesktop.Notifications has no owner after $WAIT_SECS s (bus: ${answer//$'\n'/ | }); not shown: $body"
+        exit 1
+    fi
+    sleep 1
+done
+
+# Pango markup, as km-launch escapes it; quoted replacements, for bash >= 5.2.
+body="${body//&/'&amp;'}"
+body="${body//</'&lt;'}"
+body="${body//>/'&gt;'}"
+
+notify-send --app-name=KatMate -u "$urgency" "KatMate: default layers" "$body" \
+    || { logger -t km-default-layers-notify -- "notify-send failed; not shown: $body"; exit 1; }
+printf '%s %s\n' "$run" "$seq" >"$SEEN"

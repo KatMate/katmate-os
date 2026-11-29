@@ -2,6 +2,11 @@
 # Katmate OS — generic app-layer builder (ADR-014, ADR-011, LVM-thin per ADR-010)
 # Usage: app-layer.sh <type>     (reads manifests/<type>.toml, ADR-043 §6)
 #
+# A developer tool only. Nothing in the installer, an installed host or the
+# release runs it: the release ships no layer, and an installed host builds
+# its layers in the builder VM (katmate-builder@, katmate-default-layers;
+# ADR-043 decision 10).
+#
 # Produces an RO-frozen thin SNAPSHOT  vm_app_<type>  of vm_tpl_foundation:
 #   lvcreate -s  ->  lvchange -K -ay  ->  mount  ->  chroot apt install
 #   ->  umount  ->  lvchange --permission r  (freeze)

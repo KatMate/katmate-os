@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+# katmate-default-layers — the release's layers, built on the device (ADR-043
+# decision 10)
+#
+# T4, ExecStart= of katmate-default-layers.service, as uid 0. It selects and
+# calls katmate-vm: every build, provision and menu update is katmate-vm's,
+# never re-implemented here (ADR-032, note of 2026-11-29). The one file it
+# writes itself is its status, /run/katmate/default-layers/status (0644 in a
+# 0755 directory, replaced by rename), which km-default-layers-notify shows.
+#
+# A layer is this run's to build when it has a T3 manifest in
+# /usr/lib/katmate/layer/ and no /var/lib/katmate/app-<layer>.meta. Layers go
+# one at a time, the one named by the most class = app T1 files first, ties
+# by name. After a layer is built, each class = app instance on it with
+# neither a home LV nor a delta is provisioned; one with exactly one of the
+# two is left as it is and reported, never repaired (#71). Instances of a
+# layer not built in this run are never touched. The menu is updated after
+# each layer.
+#
+# Before the first build netVM must be ready: its unit active, netvm-agent
+# answering PING at netVM's CID, slot 06's netvm node a socket, polled every
+# 2 s for up to 60 s. Whether the mirror is reachable is the build's to find.
+#
+# A build that fails in apt-update, the network phase, stops the run and the
+# remaining layers wait for the next boot; a build that fails in any other
+# phase does not stop it. The phase is read from the build's own record
+# (phase_of).
+#
+# Exit: 0 nothing to do, or every step done; 1 a build, a provision or a menu
+# update failed, netVM was not ready, or the run was refused; 2 usage.
+
+set -euo pipefail
+export PATH=/usr/bin LC_ALL=C
+umask 022
+
+# KM_PROG is the diagnostic prefix; it is read by katmate-lib.sh after the
+# source below, which shellcheck cannot see across an absolute path.
+# shellcheck disable=SC2034
+KM_PROG="katmate-default-layers"
+# shellcheck source=host/usr/lib/katmate/katmate-lib.sh
+source /usr/lib/katmate/katmate-lib.sh
+
+LIB=/usr/lib/katmate
+VM=$LIB/katmate-vm
+PING_CLIENT=$LIB/ping-client
+LOG_ROOT=/var/log/katmate/builder
+NETVM=netvm
+SLOT=06
+NET_PHASE=apt-update
+READY_TIMEOUT=60
+READY_POLL=2
+
+(( $# == 0 )) || km_usage "katmate-default-layers (no arguments; katmate-default-layers.service runs it)"
+(( EUID == 0 )) || km_die "must run as uid 0: katmate-vm builds and provisions as root"
+
+STATUS_DIR="$(km_run_subdir default-layers 0755)" || exit 1
+RUN="${INVOCATION_ID:-manual-$(date +%s)-$$}"
+SEQ=0
+STATE=""
+EVENT=""
+URGENCY=normal
+ORDER=()
+READY=()
+PARTIAL=()
+FAILED=()
+declare -A LSTATE=() LDETAIL=()
+
+join() {
+    local sep="$1" out="" x
+    shift
+    for x in "$@"; do out+="${out:+$sep}$x"; done
+    printf '%s' "$out"
+}
+
+summary() {
+    local l parts=() retry=()
+    if [[ "$STATE" == nothing ]]; then
+        printf 'nothing to do: every default layer is built'
+        return
+    fi
+    if (( ${#ORDER[@]} == 0 )); then
+        printf '%s' "$EVENT"
+        return
+    fi
+    for l in "${ORDER[@]}"; do
+        case "${LSTATE[$l]}" in
+            built)     parts+=("$l built in ${LDETAIL[$l]}") ;;
+            failed)    parts+=("$l failed ${LDETAIL[$l]}"); retry+=("$l") ;;
+            not-tried) parts+=("$l not tried"); retry+=("$l") ;;
+            *)         parts+=("$l ${LSTATE[$l]}") ;;
+        esac
+    done
+    printf 'default layers: %s; %s AppVMs ready' "$(join ', ' "${parts[@]}")" "${#READY[@]}"
+    (( ${#PARTIAL[@]} == 0 )) || printf '; left as they are: %s' "$(join ', ' "${PARTIAL[@]}")"
+    (( ${#retry[@]} == 0 )) || printf '; %s tried again at the next boot' "$(join ', ' "${retry[@]}")"
+}
+
+# status <state> [<event> [critical]]: rewrite the status file. An event is a
+# new notification (SEQ counts them); a state change alone is not.
+status() {
+    local tmp l
+    STATE="$1"
+    if (( $# > 1 )); then
+        SEQ=$(( SEQ + 1 ))
+        EVENT="$2"
+        URGENCY="${3:-normal}"
+        km_log "$EVENT"
+    fi
+    tmp="$(mktemp "$STATUS_DIR/.status.XXXXXX")"
+    {
+        printf 'KATMATE_STATUS_VERSION=1\n'
+        printf 'RUN=%s\n' "$RUN"
+        printf 'SEQ=%s\n' "$SEQ"
+        printf 'STATE=%s\n' "$STATE"
+        printf 'URGENCY=%s\n' "$URGENCY"
+        printf 'EVENT=%s\n' "$EVENT"
+        printf 'SUMMARY=%s\n' "$(summary)"
+        printf 'UPDATED=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        printf 'LAYERS=%s\n' "${ORDER[*]}"
+        for l in "${ORDER[@]}"; do
+            printf 'LAYER_%s=%s\n' "$l" "${LSTATE[$l]}${LDETAIL[$l]:+ ${LDETAIL[$l]}}"
+        done
+        printf 'READY=%s\n' "${READY[*]}"
+        printf 'PARTIAL=%s\n' "${PARTIAL[*]}"
+        printf 'FAILED=%s\n' "${FAILED[*]}"
+    } >"$tmp"
+    chmod 0644 "$tmp"
+    mv -f -- "$tmp" "$STATUS_DIR/status"
+}
+
+# A refusal from here on is in the status too, so the desktop is told.
+km_die() {
+    local m="${*//$'\n'/ }"
+    printf '[%s] FATAL: %s\n' "$KM_PROG" "$m" >&2
+    FAILED+=(refused)
+    status failed "default layers refused: $m; tried again at the next boot" critical
+    exit 1
+}
+
+# --- what this run builds ------------------------------------------------------
+declare -A TOBUILD=() COUNT=() ON=()
+for f in "$KM_LAYER_T3_DIR"/*.toml; do
+    [[ -e "$f" || -L "$f" ]] || continue
+    l="${f##*/}"
+    l="${l%.toml}"
+    [[ "$l" =~ $KM_LAYER_NAME_RE ]] || km_die "$f: layer name '$l' does not match $KM_LAYER_NAME_RE"
+    m="$KM_STATE_DIR/app-$l.meta"
+    if [[ ! -e "$m" && ! -L "$m" ]]; then TOBUILD[$l]=1; fi
+done
+
+if (( ${#TOBUILD[@]} == 0 )); then
+    status nothing "nothing to do: every layer in $KM_LAYER_T3_DIR has a meta"
+    exit 0
+fi
+
+while read -r inst; do
+    km_t1_read "$inst"
+    [[ "${KM_T1[class]-}" == app ]] || continue
+    l="${KM_T1[manifest]-}"
+    [[ "$l" =~ $KM_LAYER_NAME_RE && -v TOBUILD[$l] ]] || continue
+    COUNT[$l]=$(( ${COUNT[$l]-0} + 1 ))
+    ON[$l]+="${ON[$l]:+ }$inst"
+done < <(km_t1_instances)
+
+mapfile -t ORDER < <(for l in "${!TOBUILD[@]}"; do printf '%s %s\n' "${COUNT[$l]-0}" "$l"; done | sort -k1,1nr -k2,2)
+ORDER=("${ORDER[@]#* }")
+order_log=()
+for l in "${ORDER[@]}"; do
+    LSTATE[$l]=waiting
+    order_log+=("$l (${COUNT[$l]-0}: ${ON[$l]:-none})")
+done
+km_log "to build, in order: $(join ', ' "${order_log[@]}")"
+status waiting "building $(join ', ' "${ORDER[@]}")"
+
+# --- netVM ready ----------------------------------------------------------------
+km_t1_read "$NETVM"
+[[ "$(km_t1_require class)" == sys ]] || km_die "$KM_T1_FILE: netVM '$NETVM' is not class = sys"
+NETVM_CID="$(km_t1_require cid)" || exit 1
+[[ "$NETVM_CID" =~ ^[0-9]+$ ]] || km_die "$KM_T1_FILE: cid='$NETVM_CID' is not an integer"
+SLOT_DIR="$KM_RUN_DIR/link/$NETVM/$SLOT"
+
+# not_ready: nothing and 0 when netVM is ready, else what is missing and 1.
+not_ready() {
+    local s out
+    s="$(systemctl is-active "katmate-sys-driver@$NETVM.service" || true)"
+    [[ "$s" == active ]] || { printf 'katmate-sys-driver@%s.service is %s' "$NETVM" "$s"; return 1; }
+    out="$("$PING_CLIENT" ping "$NETVM_CID" 2>&1)" \
+        || { printf 'no PING answer at CID %s: %s' "$NETVM_CID" "${out//$'\n'/ | }"; return 1; }
+    [[ -d "$SLOT_DIR" && ! -L "$SLOT_DIR" && -S "$SLOT_DIR/netvm" ]] \
+        || { printf '%s/netvm is not a socket' "$SLOT_DIR"; return 1; }
+}
+
+deadline=$(( SECONDS + READY_TIMEOUT ))
+until why="$(not_ready)"; do
+    if (( SECONDS >= deadline )); then
+        for l in "${ORDER[@]}"; do LSTATE[$l]=not-tried; done
+        FAILED+=(netvm)
+        status failed "netVM not ready after $READY_TIMEOUT s ($why); $(join ', ' "${ORDER[@]}") tried again at the next boot" critical
+        exit 1
+    fi
+    sleep "$READY_POLL"
+done
+km_log "netVM ready: unit active, PING answered at CID $NETVM_CID, $SLOT_DIR/netvm a socket"
+
+# --- one layer at a time ----------------------------------------------------------
+unit_id() { systemctl show -p InvocationID --value "katmate-builder@$1.service" || true; }
+
+# phase_of <layer> <InvocationID before the build>: "<phase> <timeout|->" for
+# a failed build. The record is the build's only if the unit has a new
+# invocation and the builder's state names it. Then, in order: the phase of
+# the console's "KMB-RESULT FAIL <phase> <rc>"; "finish" when the console says
+# "KMB-RESULT OK" (the host refused the result); the last "KMB-PHASE <phase>"
+# (a timeout prints no KMB-RESULT); "prepare" when there is no console.
+# "check" is a refusal before the unit started. The console is guest output:
+# it only names the phase.
+phase_of() {
+    local l="$1" before="$2" id rec log console line phase="" how=-
+    id="$(unit_id "$l")"
+    if [[ -z "$id" || "$id" == "$before" ]]; then printf 'check -\n'; return; fi
+    rec="$KM_RUN_DIR/builder/$l/state"
+    if [[ ! -f "$rec" || -L "$rec" || "$(km_meta_get "$rec" INVOCATION_ID)" != "$id" ]]; then
+        printf 'prepare -\n'
+        return
+    fi
+    log="$(km_meta_get "$rec" LOG_DIR)"
+    if [[ "$log" != "$LOG_ROOT/$l/"* || ! -d "$log" || -L "$log" ]]; then
+        printf 'prepare -\n'
+        return
+    fi
+    if [[ -f "$log/result" ]] && grep -q 'SERVICE_RESULT=timeout' "$log/result"; then how=timeout; fi
+    console="$log/console.log"
+    if [[ -f "$console" ]]; then
+        line="$(grep -a -m1 '^KMB-RESULT FAIL ' "$console" || true)"
+        if [[ -n "$line" ]]; then
+            phase="$(cut -d' ' -f3 <<<"$line")"
+        elif grep -aqx 'KMB-RESULT OK' "$console"; then
+            phase=finish
+        else
+            line="$(grep -a '^KMB-PHASE ' "$console" | tail -n 1 || true)"
+            phase="$(cut -d' ' -f2 <<<"$line")"
+        fi
+    fi
+    [[ -n "$phase" ]] || phase=prepare
+    [[ "$phase" =~ ^[a-z0-9-]{1,32}$ ]] || phase=unknown
+    printf '%s %s\n' "$phase" "$how"
+}
+
+# provision <layer> <secs>: the layer's instances with neither home nor delta,
+# then the menu; sets MSG and MSG_URGENCY for the layer's event.
+provision() {
+    local l="$1" secs="$2" inst lv_list home delta rc
+    local -a insts=() ready=() partial=() bad=()
+    read -r -a insts <<<"${ON[$l]-}"
+    lv_list="$(lvs --noheadings --separator / -o vg_name,lv_name | tr -d ' ')" \
+        || km_die "lvs failed: whether the homes of layer '$l' exist cannot be answered"
+    for inst in "${insts[@]}"; do
+        home=0
+        delta=0
+        if grep -qx "[^/]*/vm_${inst}_home" <<<"$lv_list"; then home=1; fi
+        if [[ -e "$KM_INSTANCES_DIR/$inst.qcow2" || -L "$KM_INSTANCES_DIR/$inst.qcow2" ]]; then delta=1; fi
+        if (( home && delta )); then
+            km_log "$inst: home LV and delta present; left as it is"
+            continue
+        elif (( home )); then
+            partial+=("$inst (home without delta)")
+        elif (( delta )); then
+            partial+=("$inst (delta without home)")
+        fi
+        if (( home || delta )); then
+            PARTIAL+=("$inst")
+            km_log "WARNING: ${partial[-1]}: left as it is, never repaired here (#71)"
+            continue
+        fi
+        rc=0
+        "$VM" provision "$inst" || rc=$?
+        if (( rc == 0 )); then
+            ready+=("$inst")
+            READY+=("$inst")
+        else
+            bad+=("$inst")
+            FAILED+=("$inst:provision")
+            km_log "WARNING: katmate-vm provision $inst exited $rc"
+        fi
+    done
+    rc=0
+    "$VM" menu || rc=$?
+    MSG="$l built in $secs s"
+    MSG_URGENCY=normal
+    (( ${#ready[@]} == 0 )) || MSG+="; $(join ', ' "${ready[@]}") ready"
+    (( ${#insts[@]} > 0 )) || MSG+="; no AppVM on it"
+    if (( ${#partial[@]} > 0 )); then
+        MSG+="; left as it is: $(join ', ' "${partial[@]}")"
+        MSG_URGENCY=critical
+    fi
+    if (( ${#bad[@]} > 0 )); then
+        MSG+="; provision failed: $(join ', ' "${bad[@]}")"
+        MSG_URGENCY=critical
+    fi
+    if (( rc != 0 )); then
+        FAILED+=(menu)
+        MSG+="; the menu was not updated"
+        MSG_URGENCY=critical
+        km_log "WARNING: katmate-vm menu exited $rc"
+    fi
+}
+
+for i in "${!ORDER[@]}"; do
+    l="${ORDER[$i]}"
+    LSTATE[$l]=building
+    status building
+    before="$(unit_id "$l")"
+    t0="$(date +%s)"
+    rc=0
+    "$VM" build "$l" || rc=$?
+    secs=$(( $(date +%s) - t0 ))
+    if (( rc == 0 )); then
+        LSTATE[$l]=built
+        LDETAIL[$l]="$secs s"
+        provision "$l" "$secs"
+        status building "$MSG" "$MSG_URGENCY"
+        continue
+    fi
+    read -r phase how <<<"$(phase_of "$l" "$before")"
+    LSTATE[$l]=failed
+    LDETAIL[$l]="in $phase"
+    [[ "$how" != timeout ]] || LDETAIL[$l]+=" (timeout)"
+    FAILED+=("$l:$phase")
+    km_log "layer '$l': katmate-vm build exited $rc after $secs s, failed ${LDETAIL[$l]}"
+    if [[ "$phase" == "$NET_PHASE" ]]; then
+        for r in "${ORDER[@]:i+1}"; do LSTATE[$r]=not-tried; done
+        status building "$l: build failed ${LDETAIL[$l]}; stopped, $(join ', ' "${ORDER[@]:i}") tried again at the next boot" critical
+        break
+    fi
+    status building "$l: build failed ${LDETAIL[$l]}; tried again at the next boot" critical
+done
+
+if (( ${#FAILED[@]} == 0 )); then
+    status "done"
+    km_log "done: $(summary)"
+    exit 0
+fi
+status failed
+km_log "failed (${FAILED[*]}): $(summary)"
+exit 1

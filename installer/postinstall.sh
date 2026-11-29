@@ -144,15 +144,21 @@ visudo -c
 # netVM starts at boot (HOST-CONFIG §16); AppVMs never do, they start from
 # the menu. katmate-publish-nics comes in through the unit's Requires=.
 systemctl enable katmate-sys-driver@netvm.service
+# The default layers are built at boot until each has a meta, and their
+# instances provisioned (ADR-043 decision 10); a no-op after that.
+systemctl enable katmate-default-layers.service
 systemctl enable greetd.service
 # The GUI path's host end, for every user's manager (operator ruling R12).
 systemctl --global enable waypipe-client.service
+# The default layers' progress as notifications; sway shows the state at login.
+systemctl --global enable katmate-default-layers-notify.path
 
 # ---------------------------------------------------------------------------
 # Tier directories (ADR-032 §1) and T1 seeding are install.sh's, done before
 # this script runs: /etc/katmate/vm/ (T1, created from installer/t1/, never
-# overwritten), /usr/lib/katmate/ (T4), /var/lib/katmate/{netvm,kernels,
-# instances}/ (T2 and the deltas). The installer may CREATE a T1 file; it must
+# overwritten), /etc/katmate/layer/ (T1 layer manifests, empty),
+# /usr/lib/katmate/ (T4), /var/lib/katmate/{netvm,kernels,instances}/ (T2 and
+# the deltas). The installer may CREATE a T1 file; it must
 # never OVERWRITE one it did not create in the same run.
 # Check with tools/validate-properties.fish, which runs at release time over
 # installer/t1/ (fish is not installed here; operator ruling R10).

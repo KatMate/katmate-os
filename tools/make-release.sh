@@ -17,8 +17,9 @@
 #                  (operator ruling R20) as a check, not as a promise
 #
 # What a release is (operator rulings R1-R4, R20, U1; 2026-10-05): prebuilt,
-# zstd-compressed guest images (foundation, the app layers web/office/vault,
-# netVM), their T2 metadata, the MicroVM kernel and its provenance sidecar,
+# zstd-compressed guest images (foundation, netVM; the default layers are
+# built on the device from the T3 manifests in the archive, ADR-043 decision
+# 10), their T2 metadata, the MicroVM kernel and its provenance sidecar,
 # netVM's kernel and initrd, the host binaries (host waypipe, ping-client,
 # katmate-alloc, katmate-vm), a `git archive` of the release tag, and the
 # install medium (ADR-042). One SHA256SUMS lists every file and is signed
@@ -37,7 +38,7 @@
 #
 # What it reads, and what it never reads:
 #   - reads: --archive and --iso, the image LVs named below,
-#     /var/lib/katmate/*.meta, the shared kernel directory,
+#     /var/lib/katmate/foundation.meta, the shared kernel directory,
 #     /var/lib/katmate/netvm/, /opt/katmate/bin/waypipe,
 #     /usr/lib/katmate/ping-client, /usr/lib/katmate/katmate-alloc,
 #     /usr/lib/katmate/katmate-vm.
@@ -73,15 +74,11 @@ HOST_PING_CLIENT="/usr/lib/katmate/ping-client"
 HOST_ALLOC="/usr/lib/katmate/katmate-alloc"
 HOST_VM="/usr/lib/katmate/katmate-vm"
 VALIDATOR="$ROOT_DIR/tools/validate-properties.fish"
-# The release's shipped set of layers (prebuilt until ADR-043 gate B1), not a
-# rule about which layers may exist; installer/install.sh carries the same set.
-# app_personal and app_sandbox use web.
-APP_TYPES=(web office vault)
 # A second copy of build/iso.sh's `(( DAYS_LEFT >= 60 ))` (ADR-042 Decision 5):
 # iso.sh holds it as a literal, so the two are kept equal by hand.
 ISO_MIN_DAYS=60
 # docs/DEV-ENV.md, *Dev access to MINIS*; only printed, for the Acer's scp.
-BUILD_HOST_SSH="host@10.3.1.3"
+BUILD_HOST_SSH="host@10.3.1.171"
 
 usage() {
   echo "usage: $0 --tag <tag> --archive <katmate-os-<tag>.tar.gz> --iso <katmate-install-<tag>-x86_64.iso> --out <empty dir> --built-after <YYYY-MM-DDTHH:MM:SSZ>" >&2
@@ -238,19 +235,6 @@ fresh foundation "$F_BUILT"
 
 declare -A STAMP=([foundation]="$F_BUILT")
 declare -A LVOF=([foundation]="$FOUNDATION_LV")
-for t in "${APP_TYPES[@]}"; do
-  m="$KATMATE_STATE_DIR/app-$t.meta"
-  [[ -r "$m" ]] || die "missing $m"
-  [[ "$(meta_req "$m" APP_LV)" == "$VG/$APP_LV_PREFIX$t" ]] || die "$m records APP_LV=$(meta_get "$m" APP_LV), expected $VG/$APP_LV_PREFIX$t"
-  [[ "$(meta_req "$m" BASE_BUILT)" == "$F_BUILT" ]] \
-    || die "$m was built on foundation $(meta_get "$m" BASE_BUILT), not on the current one ($F_BUILT): rebuild the layer"
-  [[ "$(meta_req "$m" KERNEL_VERSION)" == "$KVER" ]] || die "$m requires kernel $(meta_get "$m" KERNEL_VERSION), the foundation records $KVER"
-  [[ "$(meta_req "$m" KIND)" == debian-manifest ]] || die "$m records KIND=$(meta_get "$m" KIND), not debian-manifest (ADR-043 §8)"
-  meta_req "$m" RUN >/dev/null   # without RUN, katmate-launch refuses every app (ADR-043 §5)
-  STAMP[app-$t]="$(meta_req "$m" APP_BUILT)"
-  LVOF[app-$t]="$APP_LV_PREFIX$t"
-  fresh "app-$t" "${STAMP[app-$t]}"
-done
 
 NETVM_META="$NETVM_RUNTIME_DIR/netvm.meta"
 [[ -r "$NETVM_META" ]] || die "missing $NETVM_META"
@@ -262,12 +246,12 @@ STAMP[netvm]="$(meta_req "$NETVM_META" NETVM_BUILT)"
 LVOF[netvm]="$NETVM_LV"
 fresh netvm "${STAMP[netvm]}"
 
-IMAGES=(foundation app-web app-office app-vault netvm)
+IMAGES=(foundation netvm)
 
 # --- 2. nothing holds an image ----------------------------------------------
-# An open LV is in use: netVM running, or an AppVM whose delta backs onto a
-# layer. Exporting it would read a device something else may be writing, and
-# mounting it below would be worse.
+# An open LV is in use: netVM running, or a layer builder booted from the
+# foundation. Exporting it would read a device something else may be writing,
+# and mounting it below would be worse.
 log "In-use check"
 systemctl is-active --quiet "katmate-sys-driver@netvm" \
   && die "katmate-sys-driver@netvm is active: stop netVM before a release (and do not boot it again: an image booted since its build is refused below)"
@@ -293,22 +277,21 @@ activate() {
 mount_ro() { mount -o ro,noload "/dev/$VG/$1" "$MNT"; }
 
 # --- 3. hygiene: nothing newer than the build stamp (R20) --------------------
-log "Hygiene: no file newer than each image's build stamp"
-for img in foundation app-web app-office app-vault; do
-  lv="${LVOF[$img]}"
-  activate "$lv" thin
-  mount_ro "$lv"
-  epoch="$(date -u -d "${STAMP[$img]}" +%s)"
-  # The stamp has whole-second resolution and the build's own last writes (cleanup) can land inside that second; only the next second on counts as after the build.
-  newer="$(find "$MNT" -xdev -newermt "@$((epoch + 1))" -print)"
-  total="$(find "$MNT" -xdev | wc -l)"
-  umount "$MNT"
-  if [[ -n "$newer" ]]; then
-    printf '%s\n' "$newer" | sed "s#^$MNT##" | head -n 50 >&2
-    die "$img ($VG/$lv): $(printf '%s\n' "$newer" | wc -l) of $total paths are newer than its build stamp ${STAMP[$img]} (first 50 above). Only an image built fresh and never modified is released (R20)."
-  fi
-  log "  $img: 0 of $total paths newer than ${STAMP[$img]}"
-done
+log "Hygiene: no file in the foundation newer than its build stamp"
+img=foundation
+lv="${LVOF[$img]}"
+activate "$lv" thin
+mount_ro "$lv"
+epoch="$(date -u -d "${STAMP[$img]}" +%s)"
+# The stamp has whole-second resolution and the build's own last writes (cleanup) can land inside that second; only the next second on counts as after the build.
+newer="$(find "$MNT" -xdev -newermt "@$((epoch + 1))" -print)"
+total="$(find "$MNT" -xdev | wc -l)"
+umount "$MNT"
+if [[ -n "$newer" ]]; then
+  printf '%s\n' "$newer" | sed "s#^$MNT##" | head -n 50 >&2
+  die "$img ($VG/$lv): $(printf '%s\n' "$newer" | wc -l) of $total paths are newer than its build stamp ${STAMP[$img]} (first 50 above). Only an image built fresh and never modified is released (R20)."
+fi
+log "  $img: 0 of $total paths newer than ${STAMP[$img]}"
 
 log "Hygiene: netVM never booted since its build"
 activate "$NETVM_LV" linear
@@ -365,7 +348,6 @@ done
 # --- 5. T2 metadata, kernels, host binaries, archive, ISO --------------------
 log "T2 metadata, kernels, host binaries, the archive and the ISO"
 install -m 0644 "$FOUNDATION_META" "$OUTDIR/foundation.meta"
-for t in "${APP_TYPES[@]}"; do install -m 0644 "$KATMATE_STATE_DIR/app-$t.meta" "$OUTDIR/app-$t.meta"; done
 install -m 0644 "$NETVM_META" "$OUTDIR/netvm.meta"
 install -m 0644 "$(meta_req "$NETVM_META" NETVM_KERNEL)" "$OUTDIR/netvm-vmlinuz"
 install -m 0644 "$(meta_req "$NETVM_META" NETVM_INITRD)" "$OUTDIR/netvm-initrd.img"

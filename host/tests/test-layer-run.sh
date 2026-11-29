@@ -87,6 +87,10 @@ rw "$T/lib/katmate-activate-lvs" 'node="/dev/${spec}"' "node=\"$T/dev/\${spec}\"
 # The fixture's owner files are the test user's, not root's.
 # shellcheck disable=SC2016  # literal source text
 rw "$T/lib/katmate-generate-env" '[[ "${BASH_REMATCH[1]}" == 0 ]]' "[[ \"\${BASH_REMATCH[1]}\" == $(id -u) ]]"
+# The menu generator sources katmate-lib.sh as its sibling, as installed; its
+# journal lines go to a stub.
+cp "$K/katmate-generate-menu" "$T/lib/katmate-generate-menu"
+rw "$T/lib/katmate-generate-menu" 'LOGGER=/usr/bin/logger' "LOGGER=$T/bin/logger"
 # The null control of the reserved-slot refusal: the same generator without it.
 cp "$T/lib/katmate-generate-env" "$T/lib/katmate-generate-env.noguard"
 # shellcheck disable=SC2016  # literal source text
@@ -97,6 +101,8 @@ rw "$T/lib/katmate-generate-env.noguard" '[[ " ${RESERVED_SLOTS[*]} " != *" $kk 
 printf '#!/bin/bash\necho activating\n' >"$T/bin/systemctl"
 printf '#!/bin/bash\necho "ping-client called: $*" >>%q\nexit 1\n' "$T/ping-client.log" >"$T/bin/ping-client"
 printf '#!/bin/bash\nexit 0\n' >"$T/bin/lvchange"
+# shellcheck disable=SC2016  # the stub's own text
+printf '#!/bin/bash\nprintf "%%s\\n" "$*" >>%q\n' "$T/logger.log" >"$T/bin/logger"
 # shellcheck disable=SC2016  # the stub's own text
 printf '#!/bin/bash\nspec="${@: -1}"\ncat %q/"${spec//\\//_}"\n' "$T/attr" >"$T/bin/lvs"
 chmod +x "$T/bin/"*
@@ -298,15 +304,54 @@ expect_fail "activate-lvs: writable foundation refused" 1 "foundation LV: vg0/vm
 echo 'Vri-a-tz--' >"$T/attr/vg0_vm_tpl_foundation"
 
 # --- 6. katmate-generate-menu -------------------------------------------------
-# Run from the tree: it sources katmate-lib.sh as its sibling, as installed.
-D() { rm -rf "$T/apps"; "$K/katmate-generate-menu" "${T1D:-$T/etc/katmate/vm}" "$T/var/lib/katmate" "$T/apps"; }
+# The fixture's copy (above).
+D() { rm -rf "$T/apps"; "$T/lib/katmate-generate-menu" "${T1D:-$T/etc/katmate/vm}" "$T/var/lib/katmate" "$T/apps"; }
+listing() { (cd "$T/apps" && ls | sed 's/\.desktop$//' | LC_ALL=C sort | tr '\n' ' '); }
+rm -f "$T/logger.log"
 expect_ok "generate-menu: 15 entries for 5 instances" "15 entries for 5 instances" D
 # cu2's sixteen files, indexed in instance name order since cu3 (the T1 tree,
 # not a list in katmate-launch).
 want="km-00-app_personal-firefox-esr km-00-app_personal-foot km-00-app_personal-pcmanfm km-01-app_sandbox-firefox-esr km-01-app_sandbox-foot km-01-app_sandbox-pcmanfm km-02-app_vault-foot km-02-app_vault-keepassxc km-02-app_vault-pcmanfm km-03-app_web-firefox-esr km-03-app_web-foot km-03-app_web-pcmanfm km-04-app_work-foot km-04-app_work-libreoffice km-04-app_work-pcmanfm km-99-appvms"
-have="$(cd "$T/apps" && ls | sed 's/\.desktop$//' | LC_ALL=C sort | tr '\n' ' ')"
+have="$(listing)"
 n=$((n + 1))
 if [[ "${have% }" == "$want" ]]; then pass "generate-menu: 16 files in instance name order (cardinality 16)"; else fail "generate-menu: 16 files in instance name order" "$have"; fi
+n=$((n + 1))
+if [[ ! -e "$T/logger.log" ]]; then pass "generate-menu: every delta present, no journal line"; else fail "generate-menu: every delta present, no journal line" "$(cat "$T/logger.log")"; fi
+
+# cu7 ruling 6: an instance without its delta is skipped, one journal line each.
+mv "$T/var/lib/katmate/instances/app_vault.qcow2" "$T/vault.qcow2.away"
+mv "$T/var/lib/katmate/instances/app_work.qcow2" "$T/work.qcow2.away"
+expect_ok "generate-menu: two instances without a delta skipped" "9 entries for 3 instances" D
+want="km-00-app_personal-firefox-esr km-00-app_personal-foot km-00-app_personal-pcmanfm km-01-app_sandbox-firefox-esr km-01-app_sandbox-foot km-01-app_sandbox-pcmanfm km-02-app_web-firefox-esr km-02-app_web-foot km-02-app_web-pcmanfm km-99-appvms"
+have="$(listing)"
+n=$((n + 1))
+if [[ "${have% }" == "$want" ]]; then pass "generate-menu: skipped instances have no entry (cardinality 10)"; else fail "generate-menu: skipped instances have no entry" "$have"; fi
+want="-t katmate-generate-menu -- app_vault: no delta $T/var/lib/katmate/instances/app_vault.qcow2, so not provisioned: no entries
+-t katmate-generate-menu -- app_work: no delta $T/var/lib/katmate/instances/app_work.qcow2, so not provisioned: no entries"
+n=$((n + 1))
+if [[ "$(cat "$T/logger.log" 2>&1)" == "$want" ]]; then pass "generate-menu: one journal line per skipped instance (cardinality 2)"; else fail "generate-menu: one journal line per skipped instance" "$(cat "$T/logger.log" 2>&1)"; fi
+# A skipped instance's layer is not read: office's meta gone refuses nothing.
+mv "$T/var/lib/katmate/app-office.meta" "$T/office.meta.away"
+expect_ok "generate-menu: skipped instance's missing meta refuses nothing" "9 entries for 3 instances" D
+mv "$T/office.meta.away" "$T/var/lib/katmate/app-office.meta"
+# The manifest name is still checked first.
+set_manifest app_work Bad
+expect_fail "generate-menu: bad manifest name refused, delta or not" 1 "manifest='Bad' does not match" D
+set_manifest app_work office
+# A dangling delta link is a delta: the instance is not skipped.
+ln -s "$T/nosuch.qcow2" "$T/var/lib/katmate/instances/app_work.qcow2"
+expect_ok "generate-menu: dangling delta link is not skipped" "12 entries for 4 instances" D
+rm "$T/var/lib/katmate/instances/app_work.qcow2"
+# The installer's run: T1 seeded, nothing provisioned.
+for i in app_web app_personal app_sandbox; do mv "$T/var/lib/katmate/instances/$i.qcow2" "$T/$i.qcow2.away"; done
+rm -f "$T/logger.log"
+expect_ok "generate-menu: nothing provisioned, only the AppVMs entry" "0 entries for 0 instances" D
+have="$(listing)"
+n=$((n + 1))
+if [[ "${have% }" == "km-99-appvms" && "$(wc -l <"$T/logger.log")" == 5 ]]; then pass "generate-menu: nothing provisioned, one file and five journal lines"; else fail "generate-menu: nothing provisioned, one file and five journal lines" "$have / $(cat "$T/logger.log" 2>&1)"; fi
+for i in app_web app_personal app_sandbox; do mv "$T/$i.qcow2.away" "$T/var/lib/katmate/instances/$i.qcow2"; done
+mv "$T/vault.qcow2.away" "$T/var/lib/katmate/instances/app_vault.qcow2"
+mv "$T/work.qcow2.away" "$T/var/lib/katmate/instances/app_work.qcow2"
 app_meta web "firefox-esr gimp"
 D >/dev/null
 n=$((n + 1))
@@ -331,7 +376,7 @@ T1D="$T/t1-none" expect_ok "generate-menu: empty T1 directory, only the AppVMs e
 T1D="$T/nosuch" expect_fail "generate-menu: missing T1 directory refused" 1 "is not a directory" D
 mkdir -p "$T/apps-full"; touch "$T/apps-full/x"
 expect_fail "generate-menu: non-empty outdir refused" 1 "is not an empty directory" \
-  "$K/katmate-generate-menu" "$T/etc/katmate/vm" "$T/var/lib/katmate" "$T/apps-full"
+  "$T/lib/katmate-generate-menu" "$T/etc/katmate/vm" "$T/var/lib/katmate" "$T/apps-full"
 
 # --- 6b. km-menu vms over the generated set ------------------------------------
 # fuzzel is a stub that records its arguments and the lines offered, and picks
@@ -347,7 +392,7 @@ chmod +x "$T/bin/fuzzel" "$T/bin/notify-send"
 M() {
   rm -rf "$T/menu" "$T/fuzzel.args" "$T/fuzzel.in" "$T/notify.log"
   if [[ "$1" == - ]]; then mkdir -p "$T/menu/applications"
-  else "$K/katmate-generate-menu" "$1" "$T/var/lib/katmate" "$T/menu/applications" >/dev/null; fi
+  else "$T/lib/katmate-generate-menu" "$1" "$T/var/lib/katmate" "$T/menu/applications" >/dev/null; fi
   PATH="$T/bin:$PATH" "$T/lib/km-menu" vms
 }
 expect_ok "km-menu vms: five AppVMs" "" M "$T/etc/katmate/vm"

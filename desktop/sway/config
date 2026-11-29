@@ -278,6 +278,8 @@
 
     exec dbus-update-activation-environment --systemd \
          WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP
+    # The default layers' state at login; the path unit shows later changes only.
+    exec systemctl --user --no-block start katmate-default-layers-notify.service
 
     exec $bar
     exec swaync

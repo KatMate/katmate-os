@@ -53,7 +53,11 @@ impl Fixture {
         let reader = fs::read_to_string(k.join("katmate-t1-read")).unwrap();
         let reader = rw(&reader, "source /usr/lib/katmate/katmate-lib.sh", &format!("source {}", root.join("lib/katmate-lib.sh").display()));
         exe(&root.join("lib/katmate-t1-read"), &reader);
-        exe(&root.join("lib/katmate-generate-menu"), &fs::read_to_string(k.join("katmate-generate-menu")).unwrap());
+        let gen = fs::read_to_string(k.join("katmate-generate-menu")).unwrap();
+        let gen = rw(&gen, "LOGGER=/usr/bin/logger", &format!("LOGGER={}", root.join("bin/logger").display()));
+        exe(&root.join("lib/katmate-generate-menu"), &gen);
+        // The generator's own journal lines (cu7 ruling 6), one per line.
+        exe(&root.join("bin/logger"), &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >>'{}'\n", root.join("generator-journal").display()));
         for (layer, run) in [("web", "firefox-esr foot pcmanfm"), ("office", "libreoffice foot pcmanfm"), ("vault", "keepassxc foot pcmanfm")] {
             fs::write(root.join(format!("var/lib/katmate/app-{layer}.meta")), format!("KATMATE_META_VERSION=1\nRUN={run}\n")).unwrap();
         }
@@ -84,6 +88,18 @@ impl Fixture {
 
     fn unit(&self, unit: &str, state: &str) {
         fs::write(self.root.join("units").join(unit), format!("{state}\n")).unwrap();
+    }
+
+    /// The installer's five AppVMs with their deltas: the generator writes
+    /// entries for a provisioned instance only (cu7 ruling 6).
+    fn provisioned(&self) {
+        for i in ["app_personal", "app_sandbox", "app_vault", "app_web", "app_work"] {
+            fs::write(self.env.delta_path(i), b"").unwrap();
+        }
+    }
+
+    fn generator_journal(&self) -> Vec<String> {
+        fs::read_to_string(self.root.join("generator-journal")).map(|t| t.lines().map(String::from).collect()).unwrap_or_default()
     }
 
     fn owner(&self, netvm: &str, slot: &str, instance: &str, link_id: u32) {
@@ -1074,6 +1090,7 @@ fn journal_lines(h: &Fake) -> Vec<String> {
 #[test]
 fn menu_on_a_missing_directory_is_the_generator_set() {
     let f = Fixture::new();
+    f.provisioned();
     let h = Fake::new();
     assert!(!f.env.desktop.exists());
     vm::menu(&f.env, &h).unwrap();
@@ -1095,6 +1112,7 @@ fn menu_on_a_missing_directory_is_the_generator_set() {
 #[test]
 fn menu_replaces_an_existing_directory_whole() {
     let f = Fixture::new();
+    f.provisioned();
     let h = Fake::new();
     vm::menu(&f.env, &h).unwrap();
     let first = snapshot(&apps(&f));
@@ -1127,6 +1145,7 @@ fn menu_replaces_an_existing_directory_whole() {
 fn menu_removes_a_stale_new_directory() {
     for live_first in [false, true] {
         let f = Fixture::new();
+        f.provisioned();
         let h = Fake::new();
         if live_first {
             vm::menu(&f.env, &h).unwrap();
@@ -1147,6 +1166,7 @@ fn menu_removes_a_stale_new_directory() {
 #[test]
 fn menu_failures_leave_the_live_set() {
     let f = Fixture::new();
+    f.provisioned();
     let h = Fake::new();
     vm::menu(&f.env, &h).unwrap();
     let before = snapshot(&apps(&f));
@@ -1159,11 +1179,14 @@ fn menu_failures_leave_the_live_set() {
     fs::rename(f.root.join("office.meta"), f.env.t2.join("app-office.meta")).unwrap();
 
     // Not app_*: the generator stops inside its write loop, a partial set.
+    // With a delta, or it is skipped before its name is seen (cu7 ruling 6).
     fs::write(f.env.t1_path("zz"), "class = \"app\"\ncid = 90\nmanifest = \"web\"\n").unwrap();
+    fs::write(f.env.delta_path("zz"), b"").unwrap();
     let e = vm::menu(&f.env, &h).unwrap_err();
     assert!(e.contains("instance 'zz' does not begin with app_"), "{e}");
     assert!(snapshot(&apps(&f)) == before && !new.exists());
     fs::remove_file(f.env.t1_path("zz")).unwrap();
+    fs::remove_file(f.env.delta_path("zz")).unwrap();
 
     let held = vm::launch_lock(&f.env).unwrap();
     assert!(vm::menu(&f.env, &h).unwrap_err().contains("has held"));
@@ -1182,6 +1205,7 @@ fn menu_failures_leave_the_live_set() {
 #[test]
 fn create_and_delete_rewrite_the_menu() {
     let f = Fixture::new();
+    f.provisioned();
     let h = Fake::new();
     vm::menu(&f.env, &h).unwrap();
     assert_eq!(vm::create(&f.env, &h, &opts("app_m")).unwrap(), None);
@@ -1224,6 +1248,7 @@ fn refusals_and_provision_do_not_touch_the_menu() {
 #[test]
 fn a_failed_menu_update_keeps_the_instance_and_the_live_set() {
     let f = Fixture::new();
+    f.provisioned();
     let h = Fake::new();
     vm::menu(&f.env, &h).unwrap();
     let before = snapshot(&apps(&f));
@@ -1253,6 +1278,7 @@ fn a_failed_menu_update_keeps_the_instance_and_the_live_set() {
 #[test]
 fn a_delete_failing_after_the_first_removal_rewrites_the_menu() {
     let f = Fixture::new();
+    f.provisioned();
     let mut h = Fake::new();
     vm::create(&f.env, &h, &opts("app_p")).unwrap();
     assert_eq!(listing(&apps(&f)).len(), 19);
@@ -1265,6 +1291,37 @@ fn a_delete_failing_after_the_first_removal_rewrites_the_menu() {
     let j = journal_lines(&h);
     let last = j.last().unwrap();
     assert!(last.contains("): failed after the first removal: ") && !last.contains("menu not updated"), "{j:?}");
+}
+
+/// cu7 ruling 6: the installer's set before first boot, then a layer's
+/// instance provisioned. An instance without its delta has no entries and one
+/// generator journal line per run; one with a delta whose layer has no meta
+/// still refuses the whole set.
+#[test]
+fn menu_skips_an_instance_without_a_delta() {
+    let f = Fixture::new();
+    let h = Fake::new();
+    vm::menu(&f.env, &h).unwrap();
+    assert_eq!(listing(&apps(&f)), vec!["km-99-appvms.desktop".to_string()]);
+    let g = f.generator_journal();
+    assert_eq!(g.len(), 5, "{g:?}");
+    assert!(g[0].starts_with("-t katmate-generate-menu -- app_personal: no delta ") && g[0].ends_with("app_personal.qcow2, so not provisioned: no entries"), "{g:?}");
+    assert!(journal_lines(&h).last().unwrap().contains("): updated: [katmate-generate-menu] 0 entries for 0 instances"));
+
+    vm::provision(&f.env, &h, "app_sandbox").unwrap();
+    vm::menu(&f.env, &h).unwrap();
+    let names = listing(&apps(&f));
+    assert_eq!(names, ["km-00-app_sandbox-firefox-esr.desktop", "km-00-app_sandbox-foot.desktop", "km-00-app_sandbox-pcmanfm.desktop", "km-99-appvms.desktop"]);
+    assert!(journal_lines(&h).last().unwrap().contains("): updated: [katmate-generate-menu] 3 entries for 1 instances"));
+    let g = f.generator_journal();
+    let skipped: Vec<&str> = g[5..].iter().map(|l| l.split_whitespace().nth(3).unwrap()).collect();
+    assert_eq!(skipped, ["app_personal:", "app_vault:", "app_web:", "app_work:"], "{g:?}");
+
+    let before = snapshot(&apps(&f));
+    fs::rename(f.env.t2.join("app-web.meta"), f.root.join("web.meta")).unwrap();
+    let e = vm::menu(&f.env, &h).unwrap_err();
+    assert!(e.contains("T2 image metadata not found"), "{e}");
+    assert_eq!(snapshot(&apps(&f)), before);
 }
 
 /// While `menu` runs repeatedly, a reader looking the live path up never
