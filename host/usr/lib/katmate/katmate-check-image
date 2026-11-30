@@ -20,10 +20,10 @@
 # runs as uid 0 and whose `lvchange -K -ay` IS an existence check that fails by
 # name. This executable verifies exactly what a plain file read can answer.
 #
-# Also not checked, and named so the gap is not mistaken for coverage: the
-# qcow2 delta's backing pointer. Confirming that a delta still points at the app
-# layer its meta records needs `qemu-img info`, which opens the image; if it is
-# ever wanted it belongs beside the LV checks, after activation, not here.
+# Also not checked here: the qcow2 delta's backing pointer. Confirming that a
+# delta points at the app layer its meta records needs `qemu-img info`, which
+# opens the image, so katmate-activate-lvs checks it, after activation
+# (ADR-045).
 
 set -euo pipefail
 

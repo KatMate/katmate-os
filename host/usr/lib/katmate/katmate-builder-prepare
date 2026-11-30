@@ -6,15 +6,30 @@
 #
 # Usage: katmate-builder-prepare <layer>           ExecStartPre=+ of
 #                                                  katmate-builder@<layer>
-#        katmate-builder-prepare --check <layer>   the refusals alone, writing
-#                                                  nothing (katmate-vm build)
+#        katmate-builder-prepare --check [--rebuild] <layer>
+#            the refusals alone, writing nothing (katmate-vm build); with
+#            --rebuild the last line is TARGET=<vg>/<lv>, the generation to be
+#            built, which may still exist (katmate-vm removes it first)
 #
-# Write set (ruling Q1), and nothing else: the snapshot vm_app_<layer> of this
-# build, the build log directory /var/log/katmate/builder/<layer>/<stamp>/,
-# and /run/katmate/: the builder's state in /run/katmate/builder/<layer>/ and
-# slot 06's owner, through `katmate-alloc slot hold`. It writes no T1, no meta,
-# no other LV, and derives no profile. The foundation is activated
-# (`lvchange -K -ay`, as before every boot), never written.
+# Generations (ADR-045): a layer has at most two LVs, A = vm_app_<layer> and
+# B = vm_app_<layer>.b. A first build makes A. A layer with a meta is rebuilt
+# into whichever of the two its meta does not name, and the unit treats an
+# existing meta as a rebuild; plain `katmate-vm build` is refused at --check.
+# `.` cannot occur in a layer name, is not `_` (so it never meets `_home` or
+# another vm_app_<x>_* LV), is kept as it is by device-mapper (which doubles
+# `-`) and by systemd's unit-name escaping (which escapes `-` and `+`), and is
+# accepted by LVM, katmate-vm's lvm_name_ok and the projection's set.
+# No delta may back onto the target name, whether or not that LV exists: a
+# delta over a name whose content changed would open the old clusters over the
+# new layer.
+#
+# Write set (ruling Q1), and nothing else: the snapshot of this build (the
+# target generation), the build log directory
+# /var/log/katmate/builder/<layer>/<stamp>/, and /run/katmate/: the builder's
+# state in /run/katmate/builder/<layer>/ and slot 06's owner, through
+# `katmate-alloc slot hold`. It writes no T1, no meta, no other LV, and
+# derives no profile. The foundation is activated (`lvchange -K -ay`, as
+# before every boot), never written.
 #
 # The order is ruling R2's: manifest, data disk, slot 06, snapshot, NETCFG.
 # Each step that leaves something behind is recorded in the state file only
@@ -48,11 +63,23 @@ GENERATE_ENV=$LIB/katmate-generate-env
 GUEST_SRC=$LIB/layer-builder/guest.sh
 LOG_ROOT=/var/log/katmate/builder
 DATA_VERSION=2
+GEN_SUFFIX=.b
 
-USAGE="katmate-builder-prepare <layer> | --check <layer>"
+USAGE="katmate-builder-prepare <layer> | --check [--rebuild] <layer>"
 CHECK_ONLY=""
+REBUILD_ASKED=""
 case "${1-}" in
---check) (( $# == 2 )) || km_usage "$USAGE"; CHECK_ONLY=1; LAYER="$2" ;;
+--check)
+    CHECK_ONLY=1
+    if [[ "${2-}" == --rebuild ]]; then
+        (( $# == 3 )) || km_usage "$USAGE"
+        REBUILD_ASKED=1
+        LAYER="$3"
+    else
+        (( $# == 2 )) || km_usage "$USAGE"
+        LAYER="$2"
+    fi
+    ;;
 -*|"")   km_usage "$USAGE" ;;
 *)       (( $# == 1 )) || km_usage "$USAGE"; LAYER="$1" ;;
 esac
@@ -86,24 +113,79 @@ checks() {
     [[ "$FOUNDATION_LV" =~ ^[A-Za-z0-9_.+-]+/[A-Za-z0-9_.+-]+$ ]] \
         || km_die "$FMETA: FOUNDATION_LV='$FOUNDATION_LV' is not vg/lv"
     VG="${FOUNDATION_LV%%/*}"
-    TARGET_LV="vm_app_$LAYER"
+    local gen_a="vm_app_$LAYER" gen_b="vm_app_$LAYER$GEN_SUFFIX" names
     APP_META="$KM_STATE_DIR/app-$LAYER.meta"
-
-    # A rebuild is not this command's (#71).
-    [[ ! -e "$APP_META" && ! -L "$APP_META" ]] \
-        || km_die "layer '$LAYER' has a meta already: $APP_META. Rebuilding a layer is open problem #71."
-    local names
     names="$(lv_names "$VG")" || exit 1
     grep -qxF "${FOUNDATION_LV#*/}" <<<"$names" \
         || km_die "the foundation $FOUNDATION_LV named by $FMETA does not exist"
-    if grep -qxF "$TARGET_LV" <<<"$names"; then
-        km_die "$VG/$TARGET_LV exists already. Rebuilding a layer is open problem #71."
+
+    REBUILD=""
+    CUR_LV=""
+    META_SHA=""
+    if [[ -e "$APP_META" || -L "$APP_META" ]]; then
+        if [[ -n "$CHECK_ONLY" && -z "$REBUILD_ASKED" ]]; then
+            km_die "layer '$LAYER' has a meta already: $APP_META. Rebuild it with: katmate-vm build --rebuild $LAYER"
+        fi
+        REBUILD=1
+        km_meta_open "$APP_META"
+        CUR_LV="$(km_meta_require "$APP_META" APP_LV)" || exit 1
+        case "$CUR_LV" in
+        "$VG/$gen_a") TARGET_LV="$gen_b" ;;
+        "$VG/$gen_b") TARGET_LV="$gen_a" ;;
+        *) km_die "$APP_META names APP_LV=$CUR_LV, which is neither generation of layer '$LAYER' ($VG/$gen_a, $VG/$gen_b)" ;;
+        esac
+        META_SHA="$(sha256sum <"$APP_META" | cut -d' ' -f1)"
+    else
+        if [[ -n "$REBUILD_ASKED" ]]; then
+            km_die "layer '$LAYER' has no meta ($APP_META), so there is nothing to rebuild. Build it with: katmate-vm build $LAYER"
+        fi
+        TARGET_LV="$gen_a"
     fi
+
+    TARGET_PRESENT=""
+    if grep -qxF "$TARGET_LV" <<<"$names"; then
+        TARGET_PRESENT=1
+    fi
+    if [[ -n "$TARGET_PRESENT" && -z "$REBUILD_ASKED" ]]; then
+        if [[ -n "$REBUILD" ]]; then
+            km_die "$VG/$TARGET_LV exists already: the generation of layer '$LAYER' that its meta does not name. 'katmate-vm build --rebuild $LAYER' removes it when no delta backs onto it."
+        fi
+        km_die "$VG/$TARGET_LV exists already, and layer '$LAYER' has no meta: an LV without a meta is not a built layer, and nothing is built over it."
+    fi
+    unbacked "/dev/$VG/$TARGET_LV"
+}
+
+# unbacked <device>: refuses when any instance delta backs onto <device>, and
+# names those instances. Every delta is read, whatever layer its T1 names, and
+# a leftover of an interrupted renew too: what counts is what QEMU would open.
+# -U, because the deltas of running instances are read as well.
+unbacked() {
+    local dev="$1" d base backed=()
+    for d in "$KM_INSTANCES_DIR"/*.qcow2 "$KM_INSTANCES_DIR"/*.qcow2.renew; do
+        [[ -e "$d" || -L "$d" ]] || continue
+        km_delta_backing "$d" -U
+        [[ "$KM_BACKING" == "$dev" ]] || continue
+        base="${d##*/}"
+        if [[ "$base" == *.renew ]]; then
+            backed+=("${base%.qcow2.renew} (the leftover $d)")
+        else
+            backed+=("${base%.qcow2}")
+        fi
+    done
+    (( ${#backed[@]} == 0 )) \
+        || km_die "a delta backs onto $dev, so layer '$LAYER' is not built into it: $(printf '%s, ' "${backed[@]}" | sed 's/, $//'). Renew each with: katmate-vm renew <name>"
 }
 
 if [[ -n "$CHECK_ONLY" ]]; then
     checks
-    km_log "layer '$LAYER': may be built ($KM_MF_TIER, $VG/$TARGET_LV absent, no meta)"
+    if [[ -z "$REBUILD_ASKED" ]]; then
+        km_log "layer '$LAYER': may be built ($KM_MF_TIER, $VG/$TARGET_LV absent, no meta)"
+        exit 0
+    fi
+    there=absent
+    [[ -z "$TARGET_PRESENT" ]] || there=present
+    km_log "layer '$LAYER': may be rebuilt into $VG/$TARGET_LV ($KM_MF_TIER; the meta names $CUR_LV; $VG/$TARGET_LV $there; no delta backs onto it)"
+    printf 'TARGET=%s/%s\n' "$VG" "$TARGET_LV"
     exit 0
 fi
 
@@ -209,6 +291,9 @@ RUN_LINE="${KM_MF_RUN[*]}"
     printf 'BUILT_BY=builder-vm\n'
 } >"$STATE/meta.draft"
 rec TARGET "$VG/$TARGET_LV"
+# A rebuild: the meta that katmate-builder-finish may replace, and only if
+# it is still this one.
+[[ -z "$REBUILD" ]] || rec REPLACES "$META_SHA"
 
 # --- slot 06 ------------------------------------------------------------------------
 faces="$("$GENERATE_ENV" --faces "$NETVM" "$SLOT" 2>&1)" \
@@ -265,4 +350,4 @@ mv -- "$STATE/env.tmp" "$STATE/env"
 
 rec PREP_DONE 1
 mark prep-end
-km_log "prepared: $VG/$TARGET_LV on slot $SLOT ($PEER), MANIFEST_SHA256 $MANIFEST_SHA256"
+km_log "prepared: $VG/$TARGET_LV on slot $SLOT ($PEER), MANIFEST_SHA256 $MANIFEST_SHA256${REBUILD:+; a rebuild, the meta names $CUR_LV}"

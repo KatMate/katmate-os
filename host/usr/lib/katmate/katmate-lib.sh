@@ -375,6 +375,27 @@ km_meta_open() {
         || km_die "$file has KATMATE_META_VERSION=$version; this executable understands version 1 only"
 }
 
+# --- instance deltas ---------------------------------------------------------
+# km_delta_backing <delta> [-U]: the backing file and its format as the
+# delta's qcow2 header records them, into KM_BACKING and KM_BACKING_FMT (both
+# empty for a delta without one). This, not the layer's meta, is what QEMU
+# opens beneath the delta. `qemu-img info` reads the header and never opens
+# the backing. Without -U it takes qemu's shared lock, so a delta that a QEMU
+# holds is refused, in qemu-img's own words; -U reads without the lock, for a
+# scan that must see the deltas of running instances too. It sets globals
+# rather than printing, because a km_die inside $(…) would be lost.
+declare -g KM_BACKING="" KM_BACKING_FMT=""
+km_delta_backing() {
+    local delta="$1" out n
+    shift
+    out="$(qemu-img info -f qcow2 "$@" "$delta" 2>&1)" \
+        || km_die "qemu-img info of the delta $delta failed: ${out//$'\n'/ | }"
+    n="$(grep -c '^backing file: ' <<<"$out")" || true
+    (( n <= 1 )) || km_die "qemu-img info of the delta $delta names $n backing files"
+    KM_BACKING="$(sed -n 's/^backing file: //p' <<<"$out")"
+    KM_BACKING_FMT="$(sed -n 's/^backing file format: //p' <<<"$out")"
+}
+
 # --- /run/katmate ------------------------------------------------------------
 # The only tree a T4 executable may write (ADR-032 §2). The executables create
 # their own subtrees rather than the unit declaring RuntimeDirectory=, because

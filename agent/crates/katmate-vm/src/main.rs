@@ -1,6 +1,7 @@
 //! katmate-vm — create, show and delete an AppVM instance over a frozen layer
 //! (T4, `/usr/lib/katmate/katmate-vm`; cu4, step 3 of user-created AppVMs),
-//! and build a layer from its manifest (cu6).
+//! build a layer from its manifest (cu6), and rebuild it and renew its
+//! instances' deltas (ADR-045).
 //!
 //! Usage:
 //!   katmate-vm create <name> --layer <layer> [--mem 2G] [--vcpus 2] [--home-size 10G] [--offline] [--reuse-home]
@@ -9,6 +10,8 @@
 //!   katmate-vm provision <name>      home and delta for a seeded T1 (installer, in arch-chroot)
 //!   katmate-vm menu                  the launcher's entries, regenerated from T1 and T2
 //!   katmate-vm build <layer>         a layer from its manifest, in katmate-builder@<layer>
+//!   katmate-vm build --rebuild <layer>   into the generation its meta does not name
+//!   katmate-vm renew <name>          a new delta over the layer's current generation; T1 and home kept
 //!
 //! Runs as uid 0 and refuses otherwise. T1 is read only through
 //! `katmate-t1-read` (R150); the layer is checked by `katmate-check-image
@@ -27,10 +30,10 @@ use std::process::exit;
 
 const USAGE: &str = "usage: katmate-vm create <name> --layer <layer> [--mem <n>M|G] [--vcpus <n>] [--home-size <n>G] [--offline] [--reuse-home] | \
                      katmate-vm status [<name>] | katmate-vm delete <name> [--purge] | katmate-vm provision <name> | katmate-vm menu | \
-                     katmate-vm build <layer>\n\
-                     exit: 0 done, 1 refused or failed, 2 usage, 3 created or deleted but the launcher's entries not updated: \
-                     the instance stays as it is, and 'katmate-vm menu' recovers. build: 0 only when the layer is frozen and \
-                     its meta written; an interrupted build goes on in its unit (exit 1)";
+                     katmate-vm build [--rebuild] <layer> | katmate-vm renew <name>\n\
+                     exit: 0 done, 1 refused or failed, 2 usage, 3 created, deleted or rebuilt but the launcher's entries not \
+                     updated: the instance or layer stays as it is, and 'katmate-vm menu' recovers. build: 0 only when the layer \
+                     is frozen and its meta written; an interrupted build goes on in its unit (exit 1)";
 
 fn usage(why: &str) -> ! {
     eprintln!("[katmate-vm] USAGE: {why}\n{USAGE}");
@@ -129,11 +132,25 @@ fn main() {
             done(vm::delete(&env, &host, name, purge));
         }
         "build" => match rest {
-            [layer] => {
+            [layer] if !layer.starts_with('-') => {
                 build::install_interrupt_handler().unwrap_or_else(|e| die(e));
                 build::build(&env, &host, layer).unwrap_or_else(|e| die(e));
             }
-            _ => usage("build <layer>"),
+            [flag, layer] if flag == "--rebuild" => {
+                build::install_interrupt_handler().unwrap_or_else(|e| die(e));
+                if let (_, Some(why)) = build::rebuild(&env, &host, layer).unwrap_or_else(|e| die(e)) {
+                    eprintln!(
+                        "[katmate-vm] MENU: the launcher's entries were not updated: {}. The rebuilt layer stays as it is; recover with 'katmate-vm menu'",
+                        why.trim_end_matches('.')
+                    );
+                    exit(3)
+                }
+            }
+            _ => usage("build [--rebuild] <layer>"),
+        },
+        "renew" => match rest {
+            [n] => vm::renew(&env, &host, n).unwrap_or_else(|e| die(e)),
+            _ => usage("renew <name>"),
         },
         "menu" => match rest {
             [] => vm::menu(&env, &host).unwrap_or_else(|e| die(e)),

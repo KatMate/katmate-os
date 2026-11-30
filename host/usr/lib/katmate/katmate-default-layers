@@ -13,7 +13,8 @@
 # one at a time, the one named by the most class = app T1 files first, ties
 # by name. After a layer is built, each class = app instance on it with
 # neither a home LV nor a delta is provisioned; one with exactly one of the
-# two is left as it is and reported, never repaired (#71). Instances of a
+# two is left as it is and reported, with its repair for a home without a
+# delta (`katmate-vm renew`); a delta without a home has none. Instances of a
 # layer not built in this run are never touched. The menu is updated after
 # each layer.
 #
@@ -248,7 +249,7 @@ phase_of() {
 # provision <layer> <secs>: the layer's instances with neither home nor delta,
 # then the menu; sets MSG and MSG_URGENCY for the layer's event.
 provision() {
-    local l="$1" secs="$2" inst lv_list home delta rc
+    local l="$1" secs="$2" inst lv_list home delta rc fix
     local -a insts=() ready=() partial=() bad=()
     read -r -a insts <<<"${ON[$l]-}"
     lv_list="$(lvs --noheadings --separator / -o vg_name,lv_name | tr -d ' ')" \
@@ -263,12 +264,14 @@ provision() {
             continue
         elif (( home )); then
             partial+=("$inst (home without delta)")
+            fix="repair it: katmate-vm renew $inst"
         elif (( delta )); then
             partial+=("$inst (delta without home)")
+            fix="it is not repaired: katmate-vm renew needs the home, and makes none"
         fi
         if (( home || delta )); then
             PARTIAL+=("$inst")
-            km_log "WARNING: ${partial[-1]}: left as it is, never repaired here (#71)"
+            km_log "WARNING: ${partial[-1]}: left as it is; $fix"
             continue
         fi
         rc=0

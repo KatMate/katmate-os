@@ -144,6 +144,9 @@ struct Fake {
     prepare_check: Result<String, String>,
     start: Result<String, String>,
     invocation: String,
+    /// `qemu-img info` of a delta, and `lvs -o lv_attr`.
+    info: Result<String, String>,
+    lv_attr: String,
 }
 
 static HUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -171,6 +174,8 @@ impl Fake {
             prepare_check: Ok("[katmate-builder-prepare] layer 'cu6a': may be built\n".into()),
             start: Ok(String::new()),
             invocation: "0123456789abcdef0123456789abcdef".into(),
+            info: Ok(backing("/dev/vg0/vm_app_web")),
+            lv_attr: "  Vwi-a-tz--\n".into(),
         }
     }
 
@@ -208,7 +213,7 @@ impl Host for Fake {
             "katmate-generate-menu" => RealHost.run(argv),
             "lvs" if argv.contains(&"vg_name,lv_name") => Ok(self.lvs.borrow().iter().map(|l| format!("  {l}\n")).collect()),
             "lvs" if argv.contains(&"lv_size") => Ok(self.pool_size.clone()),
-            "lvs" => Ok("  Vwi-a-tz--\n".into()),
+            "lvs" => Ok(self.lv_attr.clone()),
             "lvcreate" => {
                 let vg = argv[argv.iter().position(|a| *a == "-T").unwrap() + 1].split('/').next().unwrap();
                 let lv = argv[argv.iter().position(|a| *a == "-n").unwrap() + 1];
@@ -221,7 +226,9 @@ impl Host for Fake {
             }
             "stat" => Ok("1000:1000 700\n".into()),
             "blkid" => Ok(self.blkid.clone()),
+            "qemu-img" if argv[1] == "info" => self.info.clone(),
             "qemu-img" => {
+                assert_eq!(argv[1], "create");
                 fs::write(argv[argv.len() - 2], b"QFI\xfb").unwrap();
                 Ok(String::new())
             }
@@ -242,6 +249,11 @@ impl Host for Fake {
         self.calls.borrow_mut().push(format!("ask {prompt}"));
         Ok(self.answers.borrow_mut().pop_front().unwrap_or_else(|| panic!("a prompt with no answer scripted: {prompt}")))
     }
+}
+
+/// `qemu-img info`'s answer for a delta over `dev`, in its human form.
+fn backing(dev: &str) -> String {
+    format!("image: delta\nfile format: qcow2\nvirtual size: 10 GiB (10737418240 bytes)\nbacking file: {dev}\nbacking file format: raw\n")
 }
 
 fn answers(a: &[&str]) -> RefCell<VecDeque<String>> {
@@ -1563,4 +1575,336 @@ fn build_gives_up_on_an_unreadable_unit_state() {
     f.builder_run("cu6a", ID, None);
     let e = build::build(&f.env, &cu6a_host(), "cu6a").unwrap_err();
     assert!(e.contains("systemctl is-active answers 'garbage'"), "{e}");
+}
+
+// --- renew (ADR-045) -------------------------------------------------------------
+
+fn renew_tmp(f: &Fixture, name: &str) -> PathBuf {
+    PathBuf::from(format!("{}{}", f.env.delta_path(name).display(), vm::RENEW_SUFFIX))
+}
+
+fn journal_only(h: &Fake) -> Vec<String> {
+    h.calls().into_iter().filter(|c| c.starts_with("logger")).collect()
+}
+
+/// No LV, home, mount, T1 or menu operation: what renew must never do.
+fn renew_touched_nothing_else(h: &Fake) {
+    for p in ["lvcreate", "lvremove", "lvchange", "mkfs", "mount", "umount", "install", "katmate-generate-menu"] {
+        assert!(!h.called(p), "{p} was called: {:?}", h.calls());
+    }
+}
+
+#[test]
+fn renew_replaces_the_delta_over_the_new_generation() {
+    let f = Fixture::new();
+    let h = Fake { check_image: Ok("[katmate-check-image] layer 'web' OK\nAPP_LV=vg0/vm_app_web.b\n".into()), ..Fake::new() };
+    let delta = f.env.delta_path("app_web");
+    fs::write(&delta, b"old delta").unwrap();
+    let t1p = f.env.t1_path("app_web");
+    let t1_before = fs::read(&t1p).unwrap();
+    vm::renew(&f.env, &h, "app_web").unwrap();
+    assert_eq!(fs::read(&delta).unwrap(), b"QFI\xfb");
+    assert_eq!(mode(&delta), 0o644);
+    assert!(!renew_tmp(&f, "app_web").exists());
+    assert_eq!(fs::read(&t1p).unwrap(), t1_before);
+    let d = delta.display();
+    let tmp = renew_tmp(&f, "app_web");
+    let order: Vec<String> = h.calls().into_iter().filter(|c| c.starts_with("qemu-img") || c.starts_with("katmate-")).filter(|c| !c.starts_with("katmate-t1-read")).collect();
+    assert_eq!(
+        order,
+        [
+            format!("qemu-img info -f qcow2 {d}"),
+            "katmate-check-image --layer web".to_string(),
+            "katmate-activate-lvs --layer web".to_string(),
+            format!("qemu-img create -q -f qcow2 -F raw -b /dev/vg0/vm_app_web.b {} 10G", tmp.display()),
+        ]
+    );
+    renew_touched_nothing_else(&h);
+    let by = std::env::var("SUDO_USER").unwrap_or_else(|_| "<no SUDO_USER>".into());
+    assert_eq!(
+        journal_only(&h),
+        [format!("logger -t katmate-vm -- renew app_web (CID 21, invoked by {by}): renewed: {d} over /dev/vg0/vm_app_web.b; the old delta was over /dev/vg0/vm_app_web")]
+    );
+}
+
+#[test]
+fn renew_of_a_current_delta_is_a_clean_root() {
+    let f = Fixture::new();
+    let h = Fake::new();
+    fs::write(f.env.delta_path("app_web"), b"old delta").unwrap();
+    vm::renew(&f.env, &h, "app_web").unwrap();
+    assert_eq!(fs::read(f.env.delta_path("app_web")).unwrap(), b"QFI\xfb");
+    let j = journal_only(&h);
+    assert!(j.len() == 1 && j[0].ends_with("the old delta was over /dev/vg0/vm_app_web already, the current generation: renewed anyway, a clean root"), "{j:?}");
+    renew_touched_nothing_else(&h);
+}
+
+#[test]
+fn renew_of_a_home_without_a_delta_makes_one() {
+    let f = Fixture::new();
+    let h = Fake::new();
+    assert!(!f.env.delta_path("app_web").exists());
+    vm::renew(&f.env, &h, "app_web").unwrap();
+    assert_eq!(fs::read(f.env.delta_path("app_web")).unwrap(), b"QFI\xfb");
+    assert!(!h.called("qemu-img info"), "{:?}", h.calls());
+    let j = journal_only(&h);
+    assert!(j.len() == 1 && j[0].ends_with("over /dev/vg0/vm_app_web; it had no delta"), "{j:?}");
+    renew_touched_nothing_else(&h);
+}
+
+#[test]
+fn renew_refusals_change_nothing() {
+    let f = Fixture::new();
+    let delta = f.env.delta_path("app_web");
+    // e(name, host): refused, nothing made, the delta as it was, one journal line.
+    let e = |name: &str, h: &Fake| {
+        let before = fs::read(&delta).ok();
+        let e = vm::renew(&f.env, h, name).unwrap_err();
+        assert!(!h.called("qemu-img create"), "{e}: {:?}", h.calls());
+        assert_eq!(fs::read(&delta).ok(), before, "{e}");
+        renew_touched_nothing_else(h);
+        let j = journal_only(h);
+        assert!(j.len() == 1 && j[0].contains(&format!("renew {name} (CID ")) && j[0].contains("): refused: "), "{j:?}");
+        e
+    };
+    fs::write(&delta, b"old delta").unwrap();
+    assert!(e("netvm", &Fake::new()).contains("does not begin with app_"));
+    assert!(e("app_none", &Fake::new()).contains("no T1 file"));
+    fs::write(f.env.t1_path("app_sys"), "class = \"sys\"\ncid = 9\n").unwrap();
+    assert!(e("app_sys", &Fake::new()).contains("class = 'sys'"));
+    fs::remove_file(f.env.t1_path("app_sys")).unwrap();
+    fs::write(f.env.t1_path("app_eph"), "class = \"app\"\ncid = 40\nmanifest = \"web\"\npersistence = \"ephemeral\"\n").unwrap();
+    assert!(e("app_eph", &Fake::new()).contains("persistence = 'ephemeral'"));
+    fs::remove_file(f.env.t1_path("app_eph")).unwrap();
+    fs::create_dir(f.env.d_path("app_web")).unwrap();
+    assert!(e("app_web", &Fake::new()).contains("app_web.d exists"));
+    fs::remove_dir(f.env.d_path("app_web")).unwrap();
+    for (unit, st) in [("katmate-app-routed@app_web.service", "active"), ("katmate-app-offline@app_web.service", "activating")] {
+        f.unit(unit, st);
+        let m = e("app_web", &Fake::new());
+        assert!(m.contains(&format!("{unit} is '{st}'; stop it first: katmate-launch --stop app_web")), "{m}");
+        fs::remove_file(f.root.join("units").join(unit)).unwrap();
+    }
+    f.owner("netvm", "01", "app_web", 201);
+    assert!(e("app_web", &Fake::new()).contains("app_web holds slot 01 of netVM 'netvm' (LINK_ID 201)"));
+    fs::remove_dir_all(f.env.run_dir.join("link")).unwrap();
+    let tmp = renew_tmp(&f, "app_web");
+    fs::write(&tmp, b"left over").unwrap();
+    let m = e("app_web", &Fake::new());
+    assert!(m.contains(&format!("{} exists: the leftover of an interrupted renew", tmp.display())), "{m}");
+    assert_eq!(fs::read(&tmp).unwrap(), b"left over");
+    fs::remove_file(&tmp).unwrap();
+    let locked = Fake {
+        info: Err("qemu-img info -f qcow2 x exited 1: qemu-img: Could not open 'x': Failed to get shared \"write\" lock".into()),
+        ..Fake::new()
+    };
+    let m = e("app_web", &locked);
+    assert!(m.contains("cannot be read under qemu's shared lock") && m.contains("write\" lock") && m.contains("stop it first"), "{m}");
+    let h = Fake::new();
+    h.lvs.borrow_mut().remove("vg0/vm_app_web_home");
+    assert!(e("app_web", &h).contains("a delta without a home is not renewed"));
+    let h = Fake::new();
+    h.lvs.borrow_mut().remove("vg0/vm_app_web_home");
+    h.lvs.borrow_mut().insert("vg1/vm_app_web_home".into());
+    assert!(e("app_web", &h).contains("vg1/vm_app_web_home is not in the layer's volume group vg0"));
+    let stale = Fake { check_image: Err("katmate-check-image --layer web exited 1: [katmate-check-image] FATAL: layer 'web' is stale".into()), ..Fake::new() };
+    assert!(e("app_web", &stale).contains("layer 'web' refused"));
+    fs::remove_file(&delta).unwrap();
+    std::os::unix::fs::symlink(f.root.join("elsewhere.qcow2"), &delta).unwrap();
+    assert!(e("app_web", &Fake::new()).contains("is not a regular file"));
+    fs::remove_file(&delta).unwrap();
+    // A delta without a home, and no delta: the first is the refusal above,
+    // the second needs the home too.
+    let h = Fake::new();
+    h.lvs.borrow_mut().remove("vg0/vm_app_web_home");
+    assert!(e("app_web", &h).contains("there is no home LV vm_app_web_home"));
+}
+
+#[test]
+fn renew_undoes_its_temporary_delta_and_keeps_the_old_one() {
+    let f = Fixture::new();
+    let h = Fake { fail_on: Some("qemu-img create".into()), check_image: Ok("[katmate-check-image] layer 'web' OK\nAPP_LV=vg0/vm_app_web.b\n".into()), ..Fake::new() };
+    let delta = f.env.delta_path("app_web");
+    fs::write(&delta, b"old delta").unwrap();
+    let e = vm::renew(&f.env, &h, "app_web").unwrap_err();
+    assert!(e.contains("Undone, in reverse") && e.contains(&format!("{} is as it was", delta.display())), "{e}");
+    assert_eq!(fs::read(&delta).unwrap(), b"old delta");
+    assert!(!renew_tmp(&f, "app_web").exists());
+    let j = journal_only(&h);
+    assert!(j.len() == 1 && j[0].contains("): undone: "), "{j:?}");
+    renew_touched_nothing_else(&h);
+}
+
+#[test]
+fn renew_waits_for_the_launch_lock() {
+    let f = Fixture::new();
+    let _held = vm::launch_lock(&f.env).unwrap();
+    let h = Fake::new();
+    let e = vm::renew(&f.env, &h, "app_web").unwrap_err();
+    assert!(e.contains("has held") && e.contains("launch/lock"), "{e}");
+    assert!(!h.called("qemu-img"));
+}
+
+// --- build --rebuild (ADR-045) ---------------------------------------------------
+
+const CU6A_B: &str = "vg0/vm_app_cu6a.b";
+
+fn rebuild_host(target: &str) -> Fake {
+    Fake {
+        prepare_check: Ok(format!("[katmate-builder-prepare] layer 'cu6a': may be rebuilt into {target}\nTARGET={target}\n")),
+        check_image: Ok(format!("[katmate-check-image] layer 'cu6a' OK\nAPP_LV={target}\n")),
+        lv_attr: "  Vri---tz-k\n".into(),
+        ..Fake::new()
+    }
+}
+
+#[test]
+fn rebuild_removes_the_other_generation_then_builds_into_it() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "active", "inactive"]);
+    let log = f.builder_run("cu6a", ID, Some("OK\n"));
+    let h = rebuild_host(CU6A_B);
+    h.lvs.borrow_mut().insert(CU6A_B.into());
+    let (line, menu) = build::rebuild(&f.env, &h, "cu6a").unwrap();
+    assert!(menu.is_none());
+    assert!(line.starts_with(&format!("build --rebuild cu6a: OK, {CU6A_B} frozen, meta ")), "{line}");
+    assert!(
+        line.contains(&format!("; log {}", log.display())) && line.contains("is refused at start until 'katmate-vm renew <name>'; menu updated: "),
+        "{line}"
+    );
+    assert!(!h.lvs.borrow().contains(CU6A_B));
+    // The entries are rewritten last, after both layer checks.
+    assert!(h.calls().iter().rfind(|c| !c.starts_with("logger")).unwrap().starts_with("katmate-generate-menu "), "{:?}", h.calls());
+    assert!(f.env.desktop.join("applications").is_dir());
+    let calls: Vec<String> = h.calls().into_iter().filter(|c| !c.starts_with("logger") && !c.starts_with("katmate-generate-menu")).collect();
+    assert_eq!(
+        calls,
+        [
+            "katmate-builder-prepare --check --rebuild cu6a".to_string(),
+            "lvs --noheadings --separator / -o vg_name,lv_name".to_string(),
+            format!("lvs --noheadings -o lv_attr {CU6A_B}"),
+            format!("lvchange -an {CU6A_B}"),
+            format!("lvremove -q -y {CU6A_B}"),
+            format!("systemctl start {UNIT_CU6A}"),
+            format!("systemctl show -p InvocationID --value {UNIT_CU6A}"),
+            "katmate-check-image --layer cu6a".to_string(),
+            "katmate-activate-lvs --layer cu6a".to_string(),
+        ]
+    );
+    let j = journal_only(&h);
+    assert!(j.len() == 2 && j[0].contains(&format!("build --rebuild cu6a: removed {CU6A_B}, the generation the meta does not name")), "{j:?}");
+}
+
+#[test]
+fn rebuild_with_the_target_absent_removes_nothing() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "inactive"]);
+    f.builder_run("cu6a", ID, Some("OK\n"));
+    let h = rebuild_host("vg0/vm_app_cu6a");
+    build::rebuild(&f.env, &h, "cu6a").unwrap();
+    assert!(!h.called("lvchange") && !h.called("lvremove") && !h.called("lvs --noheadings -o lv_attr"), "{:?}", h.calls());
+}
+
+#[test]
+fn rebuild_refusals_remove_and_start_nothing() {
+    let f = Fixture::new();
+    let nothing = |h: &Fake| {
+        for p in ["lvchange", "lvremove", "systemctl start", "katmate-generate-menu"] {
+            assert!(!h.called(p), "{p}: {:?}", h.calls());
+        }
+        assert!(h.lvs.borrow().contains(CU6A_B));
+    };
+    // R5: the check refuses while a delta backs onto the target.
+    let h = Fake {
+        prepare_check: Err(format!(
+            "katmate-builder-prepare --check --rebuild cu6a exited 1: [katmate-builder-prepare] FATAL: a delta backs onto /dev/{CU6A_B}, so layer 'cu6a' is not built into it: app_l71t. Renew each with: katmate-vm renew <name>"
+        )),
+        ..rebuild_host(CU6A_B)
+    };
+    h.lvs.borrow_mut().insert(CU6A_B.into());
+    let e = build::rebuild(&f.env, &h, "cu6a").unwrap_err();
+    assert!(e.starts_with("build --rebuild cu6a: refused: ") && e.contains("app_l71t") && e.contains("katmate-vm renew"), "{e}");
+    assert_eq!(h.calls()[0], "katmate-builder-prepare --check --rebuild cu6a");
+    nothing(&h);
+    // Open.
+    let h = Fake { lv_attr: "  Vri-aotz-k\n".into(), ..rebuild_host(CU6A_B) };
+    h.lvs.borrow_mut().insert(CU6A_B.into());
+    let e = build::rebuild(&f.env, &h, "cu6a").unwrap_err();
+    assert!(e.contains(&format!("{CU6A_B}, the generation the meta does not name, has lv_attr 'Vri-aotz-k'")) && e.contains("Nothing was removed"), "{e}");
+    nothing(&h);
+    // A target that is not one of the layer's generations.
+    for t in ["vg0/vm_app_gw_w2", "vg0/vm_app_cu6a.c", "vg0/vm_app_cu6", "-x/vm_app_cu6a"] {
+        let h = rebuild_host(t);
+        h.lvs.borrow_mut().insert(CU6A_B.into());
+        let e = build::rebuild(&f.env, &h, "cu6a").unwrap_err();
+        assert!(e.contains(&format!("named TARGET={t}, which is not a generation of layer 'cu6a'")), "{e}");
+        nothing(&h);
+    }
+    // No TARGET line.
+    let h = Fake { prepare_check: Ok("[katmate-builder-prepare] may be rebuilt\n".into()), ..rebuild_host(CU6A_B) };
+    h.lvs.borrow_mut().insert(CU6A_B.into());
+    assert!(build::rebuild(&f.env, &h, "cu6a").unwrap_err().contains("named no TARGET"));
+    nothing(&h);
+    // Its unit runs: checked before anything is removed.
+    f.queue_systemctl(UNIT_CU6A, &["active"]);
+    let h = rebuild_host(CU6A_B);
+    h.lvs.borrow_mut().insert(CU6A_B.into());
+    assert!(build::rebuild(&f.env, &h, "cu6a").unwrap_err().contains(&format!("refused: {UNIT_CU6A} is active")));
+    nothing(&h);
+}
+
+/// Ruling 4 removes the other generation before the build; a build that then
+/// fails does not bring it back. The meta and the generation it names are
+/// not touched by katmate-vm at all.
+#[test]
+fn a_failed_rebuild_after_the_removal_is_reported_as_failed() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "inactive"]);
+    f.builder_run("cu6a", ID, Some("FAIL the console reports KMB-RESULT FAIL apt-update 1\n"));
+    let h = rebuild_host(CU6A_B);
+    h.lvs.borrow_mut().insert(CU6A_B.into());
+    let e = build::rebuild(&f.env, &h, "cu6a").unwrap_err();
+    assert!(e.starts_with("build --rebuild cu6a: FAILED: the console reports KMB-RESULT FAIL apt-update 1"), "{e}");
+    assert!(h.called(&format!("lvremove -q -y {CU6A_B}")));
+    assert!(!h.called("katmate-check-image") && !h.called("katmate-activate-lvs") && !h.called("katmate-generate-menu"));
+}
+
+#[test]
+fn a_rebuild_whose_menu_update_fails_is_rebuilt_and_says_so() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "inactive"]);
+    f.builder_run("cu6a", ID, Some("OK\n"));
+    fs::write(&f.env.desktop, b"not a directory").unwrap();
+    let h = rebuild_host(CU6A_B);
+    let (line, menu) = build::rebuild(&f.env, &h, "cu6a").unwrap();
+    let why = menu.expect("the menu failure is returned");
+    assert!(why.contains(&format!("cannot create {}", f.env.desktop.display())), "{why}");
+    assert!(line.starts_with(&format!("build --rebuild cu6a: OK, {CU6A_B} frozen")) && line.ends_with(&format!("; menu not updated: {why}")), "{line}");
+    let j = journal_only(&h);
+    assert!(j.len() == 1 && j[0].contains("; menu not updated: "), "{j:?}");
+}
+
+#[test]
+fn a_rebuild_waits_for_the_launch_lock_before_the_menu() {
+    let f = Fixture::new();
+    f.queue_systemctl(UNIT_CU6A, &["inactive", "inactive"]);
+    f.builder_run("cu6a", ID, Some("OK\n"));
+    let _held = vm::launch_lock(&f.env).unwrap();
+    let h = rebuild_host(CU6A_B);
+    let (line, menu) = build::rebuild(&f.env, &h, "cu6a").unwrap();
+    assert!(menu.is_some_and(|e| e.contains("has held")), "{line}");
+    assert!(!h.called("katmate-generate-menu"));
+}
+
+#[test]
+fn plain_build_checks_without_rebuild() {
+    let f = Fixture::new();
+    let h = Fake {
+        prepare_check: Err("katmate-builder-prepare --check cu6a exited 1: [katmate-builder-prepare] FATAL: layer 'cu6a' has a meta already: /var/lib/katmate/app-cu6a.meta. Rebuild it with: katmate-vm build --rebuild cu6a".into()),
+        ..Fake::new()
+    };
+    let e = build::build(&f.env, &h, "cu6a").unwrap_err();
+    assert!(e.starts_with("build cu6a: refused: ") && e.contains("katmate-vm build --rebuild cu6a"), "{e}");
+    assert_eq!(h.calls()[0], "katmate-builder-prepare --check cu6a");
+    assert!(!h.called("lvs") && !h.called("systemctl"));
 }

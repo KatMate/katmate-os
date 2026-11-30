@@ -142,6 +142,17 @@ app)
         km_die "$KM_T1_FILE: persistence='$PERSISTENCE' is not one of {persistent, ephemeral}"
         ;;
     esac
+
+    # QEMU opens the layer the delta's qcow2 header names, not the meta's
+    # APP_LV. After a rebuild the two differ until the delta is renewed, and
+    # such a delta would run another generation's content under this meta's
+    # checks, B4 included (ADR-045). Read without -U: a delta that a QEMU
+    # holds is refused here too.
+    DELTA="$KM_INSTANCES_DIR/$INSTANCE.qcow2"
+    km_delta_backing "$DELTA"
+    [[ "$KM_BACKING" == "/dev/$APP_LV" && "$KM_BACKING_FMT" == raw ]] \
+        || km_die "instance '$INSTANCE': its delta $DELTA backs onto '${KM_BACKING:-<none>}' (format '${KM_BACKING_FMT:-<none>}'), not /dev/$APP_LV (raw), which the meta of layer '$MANIFEST' names: renew it: katmate-vm renew $INSTANCE"
+    km_log "  instance delta backs onto /dev/$APP_LV: $DELTA"
     ;;
 *)
     km_die "$KM_T1_FILE: class='$CLASS' is not one of {app, sys}"

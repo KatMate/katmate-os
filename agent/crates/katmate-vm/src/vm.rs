@@ -1,4 +1,5 @@
-//! `create`, `delete` and `status` (cu4 rulings 1–7); `menu` (cu5).
+//! `create`, `delete` and `status` (cu4 rulings 1–7); `menu` (cu5); `renew`
+//! (ADR-045).
 
 use crate::host::Host;
 use crate::t1::{self, Props};
@@ -225,7 +226,7 @@ pub(crate) fn invoked_by() -> String {
 }
 
 /// Every LV as `(vg, lv)`.
-fn list_lvs(env: &Env, host: &dyn Host) -> Result<Vec<(String, String)>> {
+pub(crate) fn list_lvs(env: &Env, host: &dyn Host) -> Result<Vec<(String, String)>> {
     let out = host.run(&[&env.bin("lvs"), "--noheadings", "--separator", "/", "-o", "vg_name,lv_name"])?;
     out.lines()
         .map(str::trim)
@@ -249,7 +250,7 @@ fn find_home(lvs: &[(String, String)], name: &str) -> Result<Option<String>> {
     }
 }
 
-fn lvm_name_ok(s: &str) -> bool {
+pub(crate) fn lvm_name_ok(s: &str) -> bool {
     !s.is_empty() && !s.starts_with('-') && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"+_.-".contains(&c))
 }
 
@@ -499,7 +500,11 @@ fn make_home(env: &Env, host: &dyn Host, name: &str, home: &str, size: &str, don
 /// The instance delta over the layer; undone by removal (it did not exist:
 /// every caller refuses an existing one first).
 fn make_delta(env: &Env, host: &dyn Host, name: &str, app_lv: &str, done: &mut Vec<Undo>) -> Result<()> {
-    let delta = env.delta_path(name);
+    make_delta_at(env, host, &env.delta_path(name), app_lv, done)
+}
+
+fn make_delta_at(env: &Env, host: &dyn Host, delta: &Path, app_lv: &str, done: &mut Vec<Undo>) -> Result<()> {
+    let delta = delta.to_path_buf();
     let delta_s = delta.to_string_lossy().into_owned();
     done.push(Undo::Delta(delta.clone()));
     host.run(&[&env.bin("qemu-img"), "create", "-q", "-f", "qcow2", "-F", "raw", "-b", &format!("/dev/{app_lv}"), &delta_s, DELTA_SIZE])?;
@@ -611,6 +616,122 @@ fn provision_inner(env: &Env, host: &dyn Host, name: &str, cid_out: &mut Option<
             Err(format!("{e}. Undone, in reverse: {}", if steps.is_empty() { "nothing".to_string() } else { steps.join("; ") }))
         }
     }
+}
+
+// --- renew --------------------------------------------------------------------
+
+/// Beside `<name>.qcow2` while a renew makes its replacement; a leftover is
+/// refused, never reused.
+pub const RENEW_SUFFIX: &str = ".renew";
+
+/// The backing file a delta's qcow2 header names, read by `qemu-img info`
+/// without `-U`: a delta that a QEMU holds is an error, in qemu-img's words.
+fn delta_backing(env: &Env, host: &dyn Host, delta: &Path) -> Result<Option<String>> {
+    let out = host.run(&[&env.bin("qemu-img"), "info", "-f", "qcow2", &delta.to_string_lossy()])?;
+    Ok(out.lines().find_map(|l| l.strip_prefix("backing file: ")).map(str::to_string))
+}
+
+/// A new delta over the layer's current generation, for an instance that has
+/// its T1 file and its home (ADR-045). The delta is disposable (ADR-010):
+/// whatever was left in the root is discarded. T1 and the home are never
+/// opened and no LV is created or removed. The new delta is made beside the
+/// old one and renamed over it, so the instance is never without one.
+pub fn renew(env: &Env, host: &dyn Host, name: &str) -> Result<()> {
+    let (mut cid, mut window, mut undone) = (None, None, false);
+    let r = renew_inner(env, host, name, &mut cid, &mut window, &mut undone);
+    let result = match &r {
+        Ok(how) => format!("renewed: {how}"),
+        Err(e) if undone => format!("undone: {e}"),
+        Err(e) => format!("refused: {e}"),
+    };
+    let cid = cid.unwrap_or_else(|| "-".to_string());
+    journal(env, host, &format!("renew {name} (CID {cid}, invoked by {}): {result}", invoked_by()));
+    drop(window);
+    r.map(|_| ())
+}
+
+fn renew_inner(env: &Env, host: &dyn Host, name: &str, cid_out: &mut Option<String>, window: &mut Option<SignalBlock>, undone: &mut bool) -> Result<String> {
+    check_app_name(name)?;
+    let _lock = launch_lock(env)?;
+
+    let t1_path = env.t1_path(name);
+    if !exists(&t1_path)? {
+        return Err(format!("no T1 file {}: there is no instance '{name}'", t1_path.display()));
+    }
+    let kv = t1::parse_kv(&host.run(&[&env.lib("katmate-t1-read"), name])?)?;
+    *cid_out = kv.get("cid").cloned();
+    let get = |k: &str| kv.get(k).map(String::as_str).unwrap_or("");
+    if get("class") != "app" {
+        return Err(format!("{}: class = '{}'; katmate-vm renews AppVMs (class = app) only", t1_path.display(), get("class")));
+    }
+    if get("persistence") != "persistent" {
+        return Err(format!("{}: persistence = '{}'; only an instance with a persistent home is renewed (ADR-030 §7)", t1_path.display(), get("persistence")));
+    }
+    let layer = get("manifest").to_string();
+    let d = env.d_path(name);
+    if exists(&d)? {
+        return Err(format!("{} exists beside the T1 file; not renewed", d.display()));
+    }
+
+    let stop = format!("stop it first: katmate-launch --stop {name}");
+    for unit in [routed_unit(name), offline_unit(name)] {
+        if unit_live(&env.systemctl(), &unit).map_err(|e| e.0)? {
+            let st = unit_state(&env.systemctl(), &unit).map_err(|e| e.0)?;
+            return Err(format!("{unit} is '{st}'; {stop}"));
+        }
+    }
+    if let Some((netvm, slot, link_id)) = held_slot(env, name)? {
+        return Err(format!("{name} holds slot {slot} of netVM '{netvm}' (LINK_ID {link_id}); {stop}"));
+    }
+
+    let delta = env.delta_path(name);
+    let tmp = PathBuf::from(format!("{}{RENEW_SUFFIX}", delta.display()));
+    if exists(&tmp)? {
+        return Err(format!("{} exists: the leftover of an interrupted renew. Nothing is made beside it; remove it once no renew of {name} runs", tmp.display()));
+    }
+    let old = if exists(&delta)? {
+        if !fs::symlink_metadata(&delta).map_err(|e| format!("cannot stat {}: {e}", delta.display()))?.is_file() {
+            return Err(format!("{} is not a regular file; not renewed", delta.display()));
+        }
+        Some(delta_backing(env, host, &delta).map_err(|e| format!("{} cannot be read under qemu's shared lock, so a QEMU may hold it: {e}; {stop}", delta.display()))?)
+    } else {
+        None
+    };
+    let Some(home) = find_home(&list_lvs(env, host)?, name)? else {
+        return Err(format!(
+            "there is no home LV {}: renew keeps a home and never makes one, so a delta without a home is not renewed",
+            home_lv(name)
+        ));
+    };
+
+    let out = host.run(&[&env.lib("katmate-check-image"), "--layer", &layer]).map_err(|e| format!("layer '{layer}' refused: {e}"))?;
+    let (vg, app_lv) = parse_app_lv(&out)?;
+    log(format!("layer '{layer}': payload present, not stale, APP_LV={vg}/{app_lv}"));
+    if home != format!("{vg}/{}", home_lv(name)) {
+        return Err(format!("{home} is not in the layer's volume group {vg}; not renewed"));
+    }
+    host.run(&[&env.lib("katmate-activate-lvs"), "--layer", &layer]).map_err(|e| format!("layer '{layer}' refused: {e}"))?;
+    log(format!("layer '{layer}': chain active and frozen"));
+    log(format!("{name}: stopped ({} and {} not running, no slot held)", routed_unit(name), offline_unit(name)));
+
+    let new = format!("/dev/{vg}/{app_lv}");
+    let was = match &old {
+        None => "it had no delta".to_string(),
+        Some(None) => "the old delta had no backing file".to_string(),
+        Some(Some(b)) if *b == new => format!("the old delta was over {b} already, the current generation: renewed anyway, a clean root"),
+        Some(Some(b)) => format!("the old delta was over {b}"),
+    };
+    let mut done = Vec::new();
+    *window = Some(SignalBlock::new()?);
+    let made = make_delta_at(env, host, &tmp, &format!("{vg}/{app_lv}"), &mut done)
+        .and_then(|()| fs::rename(&tmp, &delta).map_err(|e| format!("cannot rename {} over {}: {e}", tmp.display(), delta.display())));
+    if let Err(e) = made {
+        *undone = true;
+        let steps = undo(env, host, done);
+        return Err(format!("{e}. Undone, in reverse: {}; {} is as it was", steps.join("; "), delta.display()));
+    }
+    log(format!("home {home} and T1 {} untouched", t1_path.display()));
+    Ok(format!("{} over {new}; {was}", delta.display()))
 }
 
 // --- delete -------------------------------------------------------------------

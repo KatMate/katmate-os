@@ -23,6 +23,12 @@
 # prepared draft (host inputs only, ADR-043 §2) plus APP_BUILT. Otherwise the
 # snapshot is deactivated and removed (no `-f`), and no meta is written.
 #
+# A first build links the meta into place and never replaces one. A rebuild
+# (REPLACES in the record) is the switch of ADR-045: the meta is replaced by
+# rename, atomically, and only if it is still the one the preparation read.
+# A start that meets the new meta with a delta over the old generation is
+# refused by katmate-activate-lvs. The previous generation's LV is left alone.
+#
 # The console is untrusted guest output: it decides only whether this run is
 # accepted, and goes into the log, never into T2.
 #
@@ -66,6 +72,7 @@ HELD="$(get HELD)"
 SNAP="$(get SNAPSHOT)"
 PREP_DONE="$(get PREP_DONE)"
 NETVM_CID="$(get NETVM_CID)"
+REPLACES="$(get REPLACES)"
 if [[ "$LOG" != "$LOG_ROOT/$LAYER/"* || ! -d "$LOG" || -L "$LOG" ]]; then
     km_log "WARNING: $REC names log directory '$LOG', not one under $LOG_ROOT/$LAYER/; this run's record goes to the journal only"
     LOG=""
@@ -177,15 +184,32 @@ elif (( ${#reasons[@]} == 0 )); then
         tmp="$(mktemp "$KM_STATE_DIR/.app-$LAYER.meta.XXXXXX")" \
             && cat -- "$STATE/meta.draft" >"$tmp" \
             && printf 'APP_BUILT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$tmp" \
-            && chmod 0644 "$tmp" \
-            && ln -- "$tmp" "$META"
+            && chmod 0644 "$tmp"
         rc=$?
-        [[ -z "${tmp-}" ]] || rm -f -- "$tmp"
-        if (( rc == 0 )); then
-            km_log "meta written: $META $(sha256sum <"$META" | cut -c1-64)"
+        if (( rc != 0 )); then
+            fail "$SNAP is frozen, but its meta could not be prepared in $KM_STATE_DIR"
+        elif [[ -z "$REPLACES" ]]; then
+            if ln -- "$tmp" "$META"; then
+                km_log "meta written: $META $(sha256sum <"$META" | cut -c1-64)"
+            else
+                fail "$SNAP is frozen, but its meta $META was not written (a first build never replaces a meta)"
+            fi
         else
-            fail "$SNAP is frozen, but its meta $META was not written (an existing meta is never replaced)"
+            cur=""
+            was=""
+            if [[ -e "$META" ]]; then
+                cur="$(sha256sum <"$META" | cut -d' ' -f1)"
+                was="$(km_meta_get "$META" APP_LV)"
+            fi
+            if [[ "$cur" != "$REPLACES" ]]; then
+                fail "$SNAP is frozen, but $META is not the meta this rebuild's preparation read (sha256 $REPLACES, now ${cur:-absent}), so it is not switched"
+            elif mv -f -T -- "$tmp" "$META"; then
+                km_log "meta switched: $META $(sha256sum <"$META" | cut -c1-64) names $SNAP; it named $was, which is left in place"
+            else
+                fail "$SNAP is frozen, but $META could not be replaced; it still names $was"
+            fi
         fi
+        [[ -z "${tmp-}" ]] || rm -f -- "$tmp"
     fi
 else
     mark remove-start

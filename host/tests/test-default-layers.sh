@@ -226,8 +226,8 @@ same "one of two: neither provisioned, both present left too" \
   "build web|menu|build office|provision app_work|menu|build vault|provision app_vault|menu" "$(calls)"
 same "one of two: in the status" "app_personal app_sandbox" "$(st PARTIAL)"
 n=$((n + 1))
-if grep -qF 'WARNING: app_personal (home without delta): left as it is' <<<"$out" \
-   && grep -qF 'WARNING: app_sandbox (delta without home): left as it is' <<<"$out" \
+if grep -qxF '[katmate-default-layers] WARNING: app_personal (home without delta): left as it is; repair it: katmate-vm renew app_personal' <<<"$out" \
+   && grep -qxF '[katmate-default-layers] WARNING: app_sandbox (delta without home): left as it is; it is not repaired: katmate-vm renew needs the home, and makes none' <<<"$out" \
    && grep -qF 'app_web: home LV and delta present; left as it is' <<<"$out"; then
   pass "one of two: a journal line for each"
 else

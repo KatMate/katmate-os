@@ -194,11 +194,11 @@ check "check: writes nothing" test ! -e "$T/run/katmate/builder" -a ! -e "$T/log
 cp "$T/usr/lib/katmate/layer/web.toml" "$T/etc/katmate/layer/web.toml"
 expect_fail "check: a T1 name equal to a T3 one is refused at parse" 1 "is a release name" prep --check web
 rm "$T/etc/katmate/layer/web.toml"
-expect_fail "check: an existing layer is refused (#71)" 1 "vg0/vm_app_web exists already. Rebuilding a layer is open problem #71." prep --check web
+expect_fail "check: an LV without a meta is refused" 1 "vg0/vm_app_web exists already, and layer 'web' has no meta: an LV without a meta is not a built layer, and nothing is built over it." prep --check web
 printf 'kind = "debian-manifest"\npackages = ["Foot"]\nrun = ["foot"]\n' >"$T/etc/katmate/layer/cu6x.toml"
 expect_fail "check: an invalid package name is refused" 1 "'packages' entry 'Foot' does not match" prep --check cu6x
 printf 'x\n' >"$T/var/lib/katmate/app-cu6a.meta"
-expect_fail "check: an existing meta is refused" 1 "has a meta already" prep --check cu6a
+expect_fail "check: an existing meta is refused, naming --rebuild" 1 "has a meta already: $T/var/lib/katmate/app-cu6a.meta. Rebuild it with: katmate-vm build --rebuild cu6a" prep --check cu6a
 rm "$T/var/lib/katmate/app-cu6a.meta"
 touch "$T/fail/lvs"
 expect_fail "check: a failing lvs is not 'absent'" 1 "lvs vg0 failed" prep --check cu6a
@@ -424,6 +424,144 @@ expect_ok "finish: another invocation's record is not acted on" "nothing of this
 check "finish: another invocation: no call at all" test ! -s "$T/calls" -a -e "$OWNER"
 expect_ok "finish: no record at all" "nothing of this run is undone" finish success exited 0 cu6q
 expect_fail "finish: usage" 2 "USAGE" "$F"
+
+# --- generations, the switch and a failed rebuild (ADR-045) ---------------------------------------------------
+I="$T/var/lib/katmate/instances"
+M="$T/var/lib/katmate/app-cu6a.meta"
+mkdir -p "$I"
+# mkdelta <file> <backing>: a real qcow2 delta in make_delta's form, by the
+# host's qemu-img; -u, because the backing is never opened here.
+mkdelta() { rm -f "$I/$1"; qemu-img create -q -f qcow2 -F raw -b "$2" -u "$I/$1" 10G; }
+# run_build <console text>: one preparation and one finish of the fixture's unit.
+run_build() {
+  rm -rf "${T:?}/log"
+  prep cu6a >/dev/null 2>&1 || return 1
+  console "$1" >"$T/console.in"
+  finish success exited 0 >/dev/null 2>&1
+}
+lvset() { sort "$T/lvs" | tr '\n' ' '; }
+# rcheck <name> <pattern> <last line>: --check --rebuild cu6a passes, prints the
+# pattern, and ends with the TARGET line.
+rcheck() {
+  local out; n=$((n + 1))
+  if out="$(prep --check --rebuild cu6a 2>&1)" && [[ "$out" == *"$2"* && "$(tail -n 1 <<<"$out")" == "$3" ]]; then
+    pass "$1"
+  else
+    fail "$1" "$(tail -n 2 <<<"$out")"
+  fi
+}
+
+reset
+expect_fail "rebuild check: a layer without a meta is not rebuilt" 1 "layer 'cu6a' has no meta ($M), so there is nothing to rebuild. Build it with: katmate-vm build cu6a" prep --check --rebuild cu6a
+expect_fail "rebuild check: usage" 2 "USAGE" "$P" --check --rebuild
+check "first build: generation A" run_build 'KMB-RESULT OK\r\n'
+check "first build: the meta names A" grep -qx 'APP_LV=vg0/vm_app_cu6a' "$M"
+expect_fail "a plain check on a built layer names --rebuild" 1 "Rebuild it with: katmate-vm build --rebuild cu6a" prep --check cu6a
+rcheck "rebuild check: the meta names A, so B is the target" \
+  "may be rebuilt into vg0/vm_app_cu6a.b (T1; the meta names vg0/vm_app_cu6a; vg0/vm_app_cu6a.b absent; no delta backs onto it)" "TARGET=vg0/vm_app_cu6a.b"
+
+# The switch, A to B.
+sha_a="$(sha256sum <"$M" | cut -d' ' -f1)"
+rm -rf "${T:?}/log"
+: >"$T/calls"
+expect_ok "rebuild: prepared into B" "prepared: vg0/vm_app_cu6a.b on slot 06 (10.100.1.22), MANIFEST_SHA256 $want_canon; a rebuild, the meta names vg0/vm_app_cu6a" prep cu6a
+check "rebuild: the record carries REPLACES, the meta's sha256" grep -qx "REPLACES=$sha_a" "$STATE/state"
+check "rebuild: the record lists every step" test "$(cut -d= -f1 "$STATE/state" | tr '\n' ' ')" == "INVOCATION_ID LOG_DIR TARGET REPLACES NETVM_CID HELD SNAPSHOT NETCFG PREP_DONE "
+check "rebuild: the snapshot is B" grep -qx 'lvcreate -s --name vm_app_cu6a.b vg0/vm_tpl_foundation' "$T/calls"
+check "rebuild: the draft and the projection name B" test -n "$(grep -x 'APP_LV=vg0/vm_app_cu6a.b' "$STATE/meta.draft")" -a -n "$(grep -x 'KM_TARGET_DEV=/dev/vg0/vm_app_cu6a.b' "$STATE/env")"
+console 'KMB-RESULT OK\r\n' >"$T/console.in"
+: >"$T/calls"
+expect_ok "switch: the finish replaces the meta" "meta switched: $M" finish success exited 0
+check "switch: the meta is the draft plus APP_BUILT, naming B" test "$(head -n 11 "$M")" == "$(cat "$STATE/meta.draft")" -a "$(sed -n '12s/=.*//p' "$M")" == APP_BUILT -a "$(wc -l <"$M")" == 12
+check "switch: the meta is 0644 and its temporary file gone" test "$(stat -c %a "$M")" == 644 -a -z "$(find "$T/var/lib/katmate" -maxdepth 1 -name '.app-*')"
+check "switch: B frozen, A left alone" test -n "$(grep -x 'lvchange --permission r vg0/vm_app_cu6a.b' "$T/calls")" -a -z "$(grep -E ' vg0/vm_app_cu6a( |$)' "$T/calls")" -a -n "$(grep -x vm_app_cu6a "$T/lvs")"
+
+# B named: A is the target, and it is still there.
+rcheck "rebuild check: the meta names B, so A is the target, reported present" \
+  "may be rebuilt into vg0/vm_app_cu6a (T1; the meta names vg0/vm_app_cu6a.b; vg0/vm_app_cu6a present; no delta backs onto it)" "TARGET=vg0/vm_app_cu6a"
+rm -rf "${T:?}/log"
+expect_fail "rebuild: the unit refuses a target that exists" 1 "vg0/vm_app_cu6a exists already: the generation of layer 'cu6a' that its meta does not name. 'katmate-vm build --rebuild cu6a' removes it when no delta backs onto it." prep cu6a
+finish exit-code exited 1 >/dev/null 2>&1 || true
+sed -i '/^vm_app_cu6a$/d' "$T/lvs"
+check "rebuild B to A" run_build 'KMB-RESULT OK\r\n'
+check "rebuild B to A: the meta names A, B is left" test -n "$(grep -x 'APP_LV=vg0/vm_app_cu6a' "$M")" -a -n "$(grep -x 'vm_app_cu6a.b' "$T/lvs")"
+
+# A failed rebuild changes nothing: B is made absent first, as katmate-vm
+# build --rebuild does, then the build into it fails.
+sed -i '/^vm_app_cu6a.b$/d' "$T/lvs"
+cp "$M" "$T/meta.before"
+lv_before="$(lvset)"
+: >"$T/calls"
+run_build 'KMB-RESULT FAIL apt-update 1\r\n' || true
+check "failed rebuild: the finish reported the failure" grep -q '^FAIL .*the console reports KMB-RESULT FAIL apt-update 1' "$(logdir)/result"
+check "failed rebuild: the meta is byte-identical" cmp -s "$M" "$T/meta.before"
+check "failed rebuild: the LV set is identical" test "$(lvset)" == "$lv_before"
+check "failed rebuild: only B was touched" test -n "$(grep -x 'lvremove vg0/vm_app_cu6a.b' "$T/calls")" -a -z "$(grep -E ' vg0/vm_app_cu6a( |$)' "$T/calls")"
+
+# The switch refuses a meta that changed during the build; the frozen B stays.
+rm -rf "${T:?}/log"
+prep cu6a >/dev/null 2>&1 || die "the preparation for the changed-meta case failed"
+printf 'CHANGED=1\n' >>"$M"
+cp "$M" "$T/meta.changed"
+console 'KMB-RESULT OK\r\n' >"$T/console.in"
+: >"$T/calls"
+expect_fail "switch: a meta changed during the build is not replaced" 1 "is not the meta this rebuild's preparation read (sha256 $(sha256sum <"$T/meta.before" | cut -d' ' -f1), now $(sha256sum <"$T/meta.changed" | cut -d' ' -f1)), so it is not switched" finish success exited 0
+check "switch: the changed meta is left as it is" cmp -s "$M" "$T/meta.changed"
+check "switch: B is frozen and left, not removed" test -n "$(grep -x 'lvchange --permission r vg0/vm_app_cu6a.b' "$T/calls")" -a -z "$(grep '^lvremove' "$T/calls")"
+cp "$T/meta.before" "$M"
+sed -i '/^vm_app_cu6a.b$/d' "$T/lvs"
+
+sed -i 's|^APP_LV=.*|APP_LV=vg0/vm_app_gw_w2|' "$M"
+expect_fail "rebuild check: a meta naming neither generation is refused" 1 "names APP_LV=vg0/vm_app_gw_w2, which is neither generation of layer 'cu6a' (vg0/vm_app_cu6a, vg0/vm_app_cu6a.b)" prep --check --rebuild cu6a
+cp "$T/meta.before" "$M"
+
+# --- the delta scan: no build into a name a delta backs onto (R5) ---------------------------------------------
+# The meta names A, so B is the target.
+mkdelta app_l71t.qcow2 /dev/vg0/vm_app_cu6a.b
+expect_fail "scan: a delta over the target refuses the rebuild and names its instance" 1 "a delta backs onto /dev/vg0/vm_app_cu6a.b, so layer 'cu6a' is not built into it: app_l71t. Renew each with: katmate-vm renew <name>" prep --check --rebuild cu6a
+rm -rf "${T:?}/log"
+: >"$T/calls"
+expect_fail "scan: the unit refuses it too" 1 "a delta backs onto /dev/vg0/vm_app_cu6a.b" prep cu6a
+check "scan: refused before the hold, nothing created" test -z "$(grep -E '^(katmate-alloc|lvcreate|ping-client)' "$T/calls")" -a ! -e "$OWNER"
+finish exit-code exited 1 >/dev/null 2>&1 || true
+# Null control: the same state through a preparation without the scan passes.
+cp "$P" "$P.noscan"
+# shellcheck disable=SC2016  # literal source text
+rw "$P.noscan" 'unbacked "/dev/$VG/$TARGET_LV"' ':'
+expect_ok "scan (null control): the same state passes without the scan" "TARGET=vg0/vm_app_cu6a.b" env INVOCATION_ID="$ID" "$P.noscan" --check --rebuild cu6a
+# A running instance's delta is read too (-U): a QEMU's write lock, by qemu-io,
+# awaited by its open file (a qemu-img probe would race it for the lock).
+qemu-io -f raw -c 'sleep 3000' "$I/app_l71t.qcow2" >/dev/null 2>&1 &
+holder=$!
+for _ in $(seq 100); do
+  find "/proc/$holder/fd" -lname "$I/app_l71t.qcow2" 2>/dev/null | grep -q . && break
+  sleep 0.02
+done
+sleep 0.2
+# shellcheck disable=SC2016  # the inner shell's own $1
+check "scan: the delta is locked (qemu-img info without -U fails)" bash -c '! qemu-img info -f qcow2 "$1" >/dev/null 2>&1' _ "$I/app_l71t.qcow2"
+expect_fail "scan: a delta a QEMU holds is still read" 1 "is not built into it: app_l71t." prep --check --rebuild cu6a
+wait "$holder" || fail "scan: the qemu-io holder" "it exited $?"
+mkdelta app_l71t.qcow2 /dev/vg0/vm_app_cu6a
+mkdelta app_web.qcow2 /dev/vg0/vm_app_web
+rcheck "scan: deltas over the named generation and over other layers do not refuse" "no delta backs onto it" "TARGET=vg0/vm_app_cu6a.b"
+mkdelta app_l71t.qcow2 /dev/vg0/vm_app_cu6a.b
+mkdelta app_x.qcow2 /dev/vg0/vm_app_cu6a.b
+expect_fail "scan: every instance over the target is named" 1 "is not built into it: app_l71t, app_x." prep --check --rebuild cu6a
+rm -f "$I/app_l71t.qcow2" "$I/app_x.qcow2"
+mkdelta app_y.qcow2.renew /dev/vg0/vm_app_cu6a.b
+expect_fail "scan: a leftover of a renew counts, and is named" 1 "is not built into it: app_y (the leftover $I/app_y.qcow2.renew)." prep --check --rebuild cu6a
+rm -f "$I/app_y.qcow2.renew"
+: >"$I/app_z.qcow2"
+expect_fail "scan: a delta that cannot be read refuses" 1 "qemu-img info of the delta $I/app_z.qcow2 failed" prep --check --rebuild cu6a
+rm -f "$I/app_z.qcow2"
+# A first build too: a delta left over a removed layer of the same name would
+# otherwise open over the new content.
+rm -f "$M"
+sed -i '/^vm_app_cu6a$/d' "$T/lvs"
+mkdelta app_l71t.qcow2 /dev/vg0/vm_app_cu6a
+expect_fail "scan: a first build into a name a delta backs onto is refused" 1 "a delta backs onto /dev/vg0/vm_app_cu6a, so layer 'cu6a' is not built into it: app_l71t." prep --check cu6a
+rm -f "$I"/*
 
 echo "$((n - fails))/$n passed"
 (( fails == 0 ))

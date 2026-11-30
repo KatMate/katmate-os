@@ -132,9 +132,21 @@ std_metas() {
 }
 std_metas
 : >"$T/var/lib/katmate/kernels/vmlinuz-katmate-microvm-amd64-6.12.87"
-for i in app_web app_personal app_work app_vault app_sandbox; do
-  : >"$T/var/lib/katmate/instances/$i.qcow2"
-done
+# mkdelta <instance> <backing> [<backing format>]: a real qcow2 delta in
+# make_delta's form, by the host's qemu-img; -u, because the backing does not
+# exist here and is never opened by `qemu-img info`. An empty <backing>: none.
+mkdelta() {
+  local d="$T/var/lib/katmate/instances/$1.qcow2"
+  rm -f "$d"
+  if [[ -z "$2" ]]; then
+    qemu-img create -q -f qcow2 "$d" 10G
+  else
+    qemu-img create -q -f qcow2 -F "${3:-raw}" -b "$2" -u "$d" 10G
+  fi
+}
+for i in app_web app_personal app_sandbox; do mkdelta "$i" /dev/vg0/vm_app_web; done
+mkdelta app_work /dev/vg0/vm_app_office
+mkdelta app_vault /dev/vg0/vm_app_vault
 for lv in vm_tpl_foundation vm_app_web vm_app_office vm_app_vault vm_app_vault_home; do
   : >"$T/dev/vg0/$lv"
 done
@@ -302,6 +314,50 @@ echo 'Vri-a-tz-k' >"$T/attr/vg0_vm_app_vault"
 echo 'Vwi-a-tz--' >"$T/attr/vg0_vm_tpl_foundation"
 expect_fail "activate-lvs: writable foundation refused" 1 "foundation LV: vg0/vm_tpl_foundation has lv_attr 'Vwi-a-tz--', not read-only" A
 echo 'Vri-a-tz--' >"$T/attr/vg0_vm_tpl_foundation"
+
+# --- 5b. katmate-activate-lvs: the delta's backing file (ADR-045) -------------
+# The host's own qemu-img reads real qcow2 deltas.
+DV="$T/var/lib/katmate/instances/app_vault.qcow2"
+expect_ok "backing: a delta over the meta's APP_LV passes" "instance delta backs onto /dev/vg0/vm_app_vault: $DV" A
+mkdelta app_vault /dev/vg0/vm_app_vault.b
+expect_fail "backing: a delta over the other generation is refused" 1 "instance 'app_vault': its delta $DV backs onto '/dev/vg0/vm_app_vault.b' (format 'raw'), not /dev/vg0/vm_app_vault (raw), which the meta of layer 'vault' names: renew it: katmate-vm renew app_vault" A
+# Null control: the same start through a copy whose check reads what it wants
+# passes, so the refusal above is the check's.
+cp "$T/lib/katmate-activate-lvs" "$T/lib/katmate-activate-lvs.nocheck"
+# shellcheck disable=SC2016  # literal source text
+rw "$T/lib/katmate-activate-lvs.nocheck" 'km_delta_backing "$DELTA"' 'KM_BACKING="/dev/$APP_LV" KM_BACKING_FMT=raw'
+expect_ok "backing (null control): the same delta passes without the check" "block devices ready" env PATH="$T/bin:$PATH" "$T/lib/katmate-activate-lvs.nocheck" app_vault
+# The meta switched to generation B: a delta over B passes, one over A is refused.
+: >"$T/dev/vg0/vm_app_vault.b"
+echo 'Vri-a-tz-k' >"$T/attr/vg0_vm_app_vault.b"
+sed -i 's|^APP_LV=vg0/vm_app_vault$|APP_LV=vg0/vm_app_vault.b|' "$T/var/lib/katmate/app-vault.meta"
+expect_ok "backing: after the switch to B, a delta over B passes" "instance delta backs onto /dev/vg0/vm_app_vault.b" A
+mkdelta app_vault /dev/vg0/vm_app_vault
+expect_fail "backing: after the switch to B, a delta over A is refused" 1 "backs onto '/dev/vg0/vm_app_vault' (format 'raw'), not /dev/vg0/vm_app_vault.b (raw)" A
+std_metas
+mkdelta app_vault ""
+expect_fail "backing: a delta without a backing file is refused" 1 "backs onto '<none>' (format '<none>')" A
+mkdelta app_vault /dev/vg0/vm_app_vault qcow2
+expect_fail "backing: a backing file not in raw format is refused" 1 "(format 'qcow2'), not /dev/vg0/vm_app_vault (raw)" A
+mkdelta app_vault /dev/vg0/vm_app_vault/../vm_app_vault
+expect_fail "backing: the same device under another spelling is refused" 1 "renew it: katmate-vm renew app_vault" A
+: >"$DV"
+expect_fail "backing: a file that is not qcow2 is refused" 1 "Image is not in qcow2 format" A
+mkdelta app_vault /dev/vg0/vm_app_vault
+# A QEMU holding the delta: qemu-io takes the same write lock on the file
+# (opened as raw, so the absent backing is never opened), held for 3 s. Its
+# open file is awaited rather than probed with qemu-img, whose shared lock
+# would race qemu-io for the file.
+qemu-io -f raw -c 'sleep 3000' "$DV" >/dev/null 2>&1 &
+holder=$!
+for _ in $(seq 100); do
+  find "/proc/$holder/fd" -lname "$DV" 2>/dev/null | grep -q . && break
+  sleep 0.02
+done
+sleep 0.2
+expect_fail "backing: a delta a QEMU holds is refused" 1 'Failed to get shared "write" lock' A
+wait "$holder" || fail "backing: the qemu-io holder" "it exited $?"
+expect_ok "backing: released, the same delta passes" "block devices ready" A
 
 # --- 6. katmate-generate-menu -------------------------------------------------
 # The fixture's copy (above).
