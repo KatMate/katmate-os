@@ -329,6 +329,9 @@ that found nothing** — make the condition true on purpose and see it noticed.
 - **Re-bake invalidates deltas:** `qemu-img create -f qcow2 -F raw -b
   /dev/vg0/vm_app_web <delta> 10G`; *"write lock"* means a QEMU still holds it
   (never kill netVM, CID 3).
+  Since [ADR-045](adr/ADR-045.md) the product form is `katmate-vm renew
+  <name>`, and a stale delta is refused at start (`katmate-activate-lvs`'s
+  backing check) instead of opening over new content. (l71, 2026-11-30)
 - **The custom microvm kernel is monolithic**, passed via `-kernel` (no initrd,
   no `/lib/modules`), as an external vmlinuz.
 - **Never rsync a kernel build tree with broad `--exclude`:**
@@ -493,3 +496,9 @@ that found nothing** — make the condition true on purpose and see it noticed.
   userspace time: 39.9 s against 2.2 s to `graphical.target` during a
   boot-time layer build. Read the targets' own times, not the total. (cu7,
   2026-11-29, MINIS)
+- **A readiness probe of a qcow2 by `qemu-img info` without `-U` takes qemu's
+  shared lock for an instant,** and a concurrent read-write open can fail on
+  it. Wait on the holder's `/proc/<pid>/fd` instead. (l71, 2026-11-30, MINIS)
+- **A fresh delta is 196768 B; one boot writes about 1.5 MiB into it.** A
+  fresh delta is byte-identical for the same backing path. (l71, 2026-11-30,
+  MINIS)

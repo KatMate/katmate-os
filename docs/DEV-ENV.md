@@ -137,6 +137,13 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     `vm_app_web_home` (linear), `vm_app_personal_home`, `vm_app_work_home`,
     `vm_app_vault_home`, `vm_app_sandbox_home` (thin), `vm_sys_netvm`,
     `vm_pool`, and w2's `vm_app_gw_w2`, `vm_app_gw_w2b`, `vm_gw_w2_home`.
+    **Rebuild and renew** (ADR-045, `d058391`, 2026-11-30): a layer has at
+    most two generations, A `vm_app_<layer>` and B `vm_app_<layer>.b`; its
+    meta names the current one. These three layers' metas name generation A.
+    `sudo katmate-vm build --rebuild <layer>` builds into the other
+    generation and switches the meta; every instance on the layer is then
+    refused at start until `sudo katmate-vm renew <name>`, which makes a new
+    delta over the current generation and keeps T1 and the home.
   - **Host configuration after the installer merge** (2026-10-05, `49a172d`;
     the operator's statement, not read on MINIS): `/etc/sysctl.d/hugepages.conf`
     (6144 pages, R126) is removed, as both AppVM templates use
@@ -307,6 +314,30 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
       percentages, `cid next` and slots back to the baseline.
       `~/katmate-dev/cu7/` (scripts, outputs, `prev/`) is kept until the
       release run.
+  - **Layer rebuild and delta renewal (l71, `d058391`; ADR-045).** Test
+    record, MINIS, 2026-11-30, on the two-package test layer `l71t` (reports
+    outside the repository):
+    - **R1, rebuild and renew: PASS.** `--rebuild` built B and kept A; the
+      instance was refused at start with the renew message; after `renew` a
+      start ran a listed binary; a second `--rebuild` removed the unbacked A
+      and built into it.
+    - **R2, a failed rebuild: PASS.** Uplink cable out: the rebuild failed in
+      `apt-update` after 13 s; the meta, the LV list and the delta were
+      byte-identical, and the instance started.
+    - **R3, renew's limits: PASS.** Refused while the instance ran and while a
+      QEMU held the delta; T1's sha256 and the home (mounted `ro,noload`, a
+      marker file included) unchanged by renew; a home without a delta was
+      renewed.
+    - **R5, a backed generation: PASS.** With a delta still backing the other
+      generation, `--rebuild` was refused and named the instance.
+    - **R4** (B4 across a foundation change) is open; it is taken in the
+      release run, step 2 item 4.
+    - **Numbers:** a first build in 20 s, rebuilds in 20 s and 21 s, the
+      offline rebuild failed in 13 s; one generation about 215 MiB of pool
+      (0.03 % of 700 GiB), two coexisting at that extra cost; a fresh delta
+      196768 B, about 1.5 MiB written by one boot. The five release
+      instances started through the backing check unchanged.
+    - `~/katmate-dev/l71/` is kept until the release run.
   - **`katmate-alloc slot hold|unhold <netvm> <slot> <holder> <link_id>`**
     (cu6), for reserved slots only; `claim`, `find` and `release` refuse a
     match on a reserved slot, and `katmate-generate-env` refuses an instance
@@ -407,15 +438,19 @@ scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/ho
    `cargo build --release --locked`; `vm-agent` and `netvm-agent` into
    `out/`; `ping-client`, `katmate-alloc`, `katmate-vm` into
    `/usr/lib/katmate/` (`root:root 0755`).
-4. **The foundation and the layers.** First remove every instance delta in
-   `/var/lib/katmate/instances/` whose backing file (`qemu-img info -U`) is
-   one of the layers, then `lvchange -an` and `lvremove` the foundation and
-   the three layers, each after the stuck-`jbd2` test (`docs/INVARIANTS.md`);
-   then `make foundation` and `make apps`. **Since cu7** the release set is
-   the foundation and netVM only (`IMAGES=(foundation netvm)`, no layer
-   metas, no gate mode), so `make apps` no longer feeds the release; how
-   MINIS's own layers and deltas are renewed over the new foundation in this
-   run is not yet written (cu7-docs report).
+4. **The foundation and the layers** (rewritten 2026-11-30 for
+   [ADR-045](adr/ADR-045.md); operator's ruling). The foundation only: the
+   stuck-`jbd2` test (`docs/INVARIANTS.md`), `lvchange -an` and `lvremove`
+   without `-f`, then `make foundation`. The layers and the instance deltas
+   stay, and `make apps` is not run: since cu7 the release set is the
+   foundation and netVM only (`IMAGES=(foundation netvm)`, no layer metas,
+   no gate mode). The layers are thin snapshots, so removing the foundation
+   LV leaves them intact; that is what lets them stand as generation A until
+   `--rebuild`. MINIS's release-built layers (`web`, `office`, `vault`) have
+   a meta naming generation A. Then ADR-045's gate R4: start one instance
+   and see B4's stale refusal; `sudo katmate-vm build --rebuild <layer>` for
+   each of the three layers; `sudo katmate-vm renew <name>` for the five
+   instances; start one instance.
 5. **netVM, with two reboots.** `systemctl disable katmate-sys-driver@netvm`
    → reboot → stuck-`jbd2` test → `lvchange -an` and `lvremove
    vg0/vm_sys_netvm` (no `-f`) → `build/netvm.sh` without
@@ -423,7 +458,8 @@ scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/ho
    `make-release.sh` refuses an open LV) → stuck-`jbd2` test →
    `make-release.sh` → `systemctl enable --now katmate-sys-driver@netvm`.
    netVM is never booted between its build and `make-release.sh`.
-6. **The instance deltas again** (rel2's form, before cu7), over the new layers, in `katmate-vm`'s
+6. **[2026-11-30: replaced by item 4 since [ADR-045](adr/ADR-045.md); the
+   rest is left as written.]** **The instance deltas again** (rel2's form, before cu7), over the new layers, in `katmate-vm`'s
    form: per instance `katmate-check-image --layer <layer>` for the LV,
    `katmate-activate-lvs --layer <layer>`, `qemu-img create -q -f qcow2 -F raw
    -b /dev/vg0/<layer LV> <delta> 10G`, mode `0644`; then `katmate-vm menu`.

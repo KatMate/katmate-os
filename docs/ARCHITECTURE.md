@@ -212,6 +212,14 @@ pacman hook and nothing to detect.
 foundation. It has its own track, `netvm-update`, driven by Debian security
 updates and network-configuration changes ([ADR-021](adr/ADR-021.md)).
 
+**[Note 2026-11-30: layer and delta renewal is [ADR-045](adr/ADR-045.md)'s.**
+A layer is rebuilt into the other of two generations by
+`katmate-vm build --rebuild <layer>`, and the instances on it get new deltas
+by `katmate-vm renew <name>`, homes untouched; that carries out step 1's
+"re-snapshot each `app-<type>` → recreate instance deltas".
+`build/katmate-update.sh` is to be removed in its own commit. The text above
+is left as written.**]**
+
 Principles: immutability, reproducibility (foundation rebuilt from defined
 sources, never hand-edited), strict system/data separation, user transparency,
 minimal TCB.

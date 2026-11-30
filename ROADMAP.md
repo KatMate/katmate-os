@@ -204,6 +204,13 @@ depends on that daemon staying alive.
    on the Cubi as its gate once open problem #66 clears (operator's ruling,
    2026-11-29). Windows comes after it. The text above is left as
    written.**]**
+   **[Note 2026-11-30: open problem #71 landed** (`d058391`;
+   [ADR-045](docs/adr/ADR-045.md), Proposed): a layer is rebuilt into the
+   other of two generations with `katmate-vm build --rebuild <layer>`, and
+   its instances are renewed with `katmate-vm renew <name>`. Gates R1–R3 and
+   R5 passed on MINIS; R4 is taken in the release run. The removal of
+   `build/app-layer.sh` and `build/katmate-update.sh` follows in its own
+   commit. The text above is left as written.**]**
 
 **Alpha integration** (operator ruling, 2026-09-21). A pre-loaded desktop —
 web, office/work, vault and personal AppVMs plus netVM — launched from a

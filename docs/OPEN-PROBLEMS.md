@@ -390,25 +390,6 @@ repository.
    filesystem that resolves to no disk. Source: `iso1-report.md` H2.6, H3.5;
    the Cubi gate of 2026-10-30.
 
-71. **A layer rebuild leaves no supported way to renew the instances on it.**
-    An instance's qcow2 delta backs onto its layer LV, so rebuilding the layer
-    invalidates every delta over it. `katmate-vm` has no operation that renews
-    a delta and keeps the instance: `create` assigns the lowest free CID from
-    32 and writes `identity = false`, so it cannot reproduce the installer's
-    T1 files (CIDs 21–25, `identity = true` on `app_personal` and
-    `app_work`), and `provision` refuses an instance whose home exists.
-    `build/katmate-update.sh` recreates deltas but knows only the web and
-    vault layers. In the `v0.2.0-beta` run the five deltas on MINIS were
-    removed before the layers and made again by hand in `make_delta`'s form,
-    T1 files and homes kept (operator ruling, rel2 D2). Source:
-    `rel2-report.md` D2. **Since cu7** (`166f563`) the first boot's helper
-    `katmate-default-layers` provisions only an instance with neither home
-    nor delta; one with exactly one of the two is left as it is, reported
-    `PARTIAL` (critical notification), never repaired, and not a failure.
-    `katmate-generate-menu` skips a `class = app` T1 without a delta, with
-    one journal line (`logger -t katmate-generate-menu`); an instance with a
-    delta whose layer has no meta still refuses the whole set.
-
 72. **Bash readers drop NUL bytes.** `km_flat_read` (T1, `.d/uplink`) drops a
     NUL silently, and the parsed value changes: `cid = 2\03` reads as `23`.
     `km_meta_get` and `km_meta_require` (T2 metas, owner files, nic labels)
@@ -434,3 +415,16 @@ repository.
     boot-time run also leaves `katmate-default-layers.service` failed
     (`Result=exit-code`), with the failed builder unit beside it, until the
     next boot or a successful run.
+
+76. **`katmate-vm delete` leaves the projection.** The deleted instance's
+    `/run/katmate/vm/<name>.env` stays on tmpfs until a reboot or a start of a
+    same-named instance. (l71, 2026-11-30)
+
+77. **Refusals quote the last stderr line.** `katmate-vm`'s `reason()` keeps a
+    failed program's last stderr line, so a qemu-img lock refusal quotes "Is
+    another process using the image" instead of "Failed to get shared "write"
+    lock". (l71, 2026-11-30)
+
+78. **netVM agent lint.** `cargo clippy --workspace` reports 14 warnings in
+    `netvm-agent` (13 "doc list item overindented" in `op.rs`, 1
+    `is_multiple_of` in `netlink.rs`), which predate l71. (l71, 2026-11-30)

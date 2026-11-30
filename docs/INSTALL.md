@@ -401,8 +401,8 @@ boot tries again; with no network the run stops at the first layer's
 `apt-update` step, and the remaining layers wait for the next boot. Plug in
 the cable (or fix the uplink) and reboot.
 
-An AppVM that has only one of its home LV and delta is left as it is and
-reported as a critical notification; it is not repaired
+reported as a critical notification. Repair a home without a delta with
+`sudo katmate-vm renew <name>` ([ADR-045](adr/ADR-045.md)); a delta without a home is not repaired.
 ([open problem #71](OPEN-PROBLEMS.md)).
 
 ## Resulting disk layout
