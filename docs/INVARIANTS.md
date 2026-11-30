@@ -145,10 +145,13 @@ that found nothing** — make the condition true on purpose and see it noticed.
   pattern (`grep -c '^W:'`), never page it. Source: `s4b-impl-B-report.md` § P3.
 - **Image builds need host IPv6 off.** The pref-100 `unreachable` rule is
   permanent since R97 (installed by `proton.conf`'s `PostUp`). No script
-  checks it: the session checks before every build that fetches (`iso.sh`,
-  foundation, layers, `netvm.sh`) that `ip -6 rule list` shows `100: from all
-  unreachable`, and stops otherwise — it neither adds nor removes it (R98,
-  superseding R93; rel2 D5). With the rule,
+  checks it: the session checks before every host-side build that fetches
+  (`iso.sh`, foundation, `build/app-layer.sh`, `netvm.sh`) that `ip -6 rule
+  list` shows `100: from all unreachable`, and stops otherwise — it neither
+  adds nor removes it (R98, superseding R93; rel2 D5). Builder-VM builds
+  (`katmate-builder@`, `katmate-vm build`, the boot-time default layers)
+  fetch through netVM's uplink and are outside this check (operator's
+  ruling, 2026-11-29). With the rule,
   `make foundation` took 5 min against 61 min. Source: `s4b2-impl-B-report.md`.
 - **`wg-quick down` runs the config file's current hooks**, so a `PreDown`
   added to a running tunnel must tolerate what `PostUp` never made:
@@ -474,3 +477,19 @@ that found nothing** — make the condition true on purpose and see it noticed.
   `journalctl _SYSTEMD_INVOCATION_ID=<id> SYSLOG_IDENTIFIER=qemu-system-x86_64`.**
   `_COMM` is truncated to `qemu-system-x86` (15 characters; the `pgrep -x`
   entry above), so a match on it is not exact. (cu6, 2026-11-28, MINIS)
+- **`apt-get update` exits 0 when no mirror is reachable,** with `W:` lines
+  only (`Temporary failure resolving`, `W: Some index files failed to
+  download`), so its exit status is not a network test. An empty
+  `*_Packages` set under `/var/lib/apt/lists/` is: the foundation ships its
+  lists empty, and `guest.sh` fails `apt-update` without one. (cu7,
+  2026-11-29, MINIS, uplink cable out)
+- **A `PathModified=` unit does not fire at activation for a file that
+  already exists** (`systemd.path(5)`), so the state at login needs its own
+  start (sway's line for `katmate-default-layers-notify.service`). It does
+  fire on a rename into place, which is how the status is written. (cu7,
+  2026-11-29, MINIS)
+- **A oneshot `WantedBy=multi-user.target` with `DefaultDependencies=no`
+  does not hold `multi-user.target`,** but `systemd-analyze` counts it into
+  userspace time: 39.9 s against 2.2 s to `graphical.target` during a
+  boot-time layer build. Read the targets' own times, not the total. (cu7,
+  2026-11-29, MINIS)

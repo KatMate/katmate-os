@@ -11,8 +11,9 @@
   it at start). No hugepage pool is reserved. **UNVERIFIED** until measured
   on MINIS.
 - Disk ≥ 32 GB, and in practice more: after root (15 %, 20–60 G) and swap
-  (= RAM), the thin pool must hold the images plus 8 GiB, and netVM's
-  linear LV sits beside it. The installer computes this before it touches
+  (= RAM), the thin pool must hold the images, a 3 GiB reserve for the
+  default layers built at first boot, and 8 GiB more, and netVM's linear LV
+  sits beside it. The installer computes this before it touches
   the disk and refuses a disk that is too small.
 - **One PCI Ethernet card for netVM.** It is passed through to netVM and the
   host keeps no network of its own after installation. A wireless card cannot
@@ -33,8 +34,8 @@
 ## The release, and the first verification
 
 A release is a flat set of files: `katmate-os-<tag>.tar.gz` (a `git archive`
-of the release tag, which holds the installer), the guest images
-(`*.img.zst`), their metadata, the kernels, the host binaries, `release.env`,
+of the release tag, which holds the installer and the default layers' T3
+manifests), the foundation and netVM images (`*.img.zst`), their metadata, the kernels, the host binaries, `release.env`,
 `images.list` and the install medium `katmate-install-<tag>-x86_64.iso`.
 **`SHA256SUMS`** lists every file, and **`SHA256SUMS.asc`**
 is its detached signature by the KatMate release key, fingerprint
@@ -93,8 +94,9 @@ dd if=katmate-install-<tag>-x86_64.iso of=/dev/sdX bs=4M conv=fsync oflag=direct
 
 **Put the release files on a `KMRELEASE` filesystem**, all of them at its
 root (`SHA256SUMS`, `SHA256SUMS.asc`, the archive, the images and the rest;
-the ISO is not needed there). They take about 4.2 GB, so a second stick of
-8 GB or more (`<release dir>` holds the downloaded release, `SHA256SUMS.asc`
+the ISO is not needed there). They took about 4.2 GB for `v0.2.0-beta`,
+which still carried the three app layers; a release without them is smaller
+(not yet measured). A second stick of 8 GB or more (`<release dir>` holds the downloaded release, `SHA256SUMS.asc`
 included):
 
 ```
@@ -241,8 +243,9 @@ install medium the launcher does this (*The install medium*).
    Nothing about the install-time network is written to the target.
 5. **Release** — `SHA256SUMS.asc` must verify with the release key alone,
    by the pinned fingerprint; the running tree must equal the signed archive; `netvm.meta` must record
-   `NETVM_ROOT_UNLOCKED=no`; `images.list` must carry exactly the five
-   images. Every file is checked against `SHA256SUMS` before it is used.
+   `NETVM_ROOT_UNLOCKED=no`; `images.list` must carry exactly the two
+   images, the foundation and netVM (no app layer ships, [ADR-043](adr/ADR-043.md),
+   note of 2026-11-29). Every file is checked against `SHA256SUMS` before it is used.
 6. **RAM** — refused below 16 GB, before any disk is touched.
 7. **Identity** — hostname (RFC 1123 label), username
    (`^[a-z_][a-z0-9_-]{0,31}$`, not `root`) and password (twice, not echoed,
@@ -266,7 +269,11 @@ install medium the launcher does this (*The install medium*).
     - swap: sized = RAM (rounded up)
     - netVM: a linear LV of its image's size, plus 1 GiB left free in `vg0`
     - thin pool `vm_pool`: the rest; metadata 1% of it, clamped 64M–1G;
-      refused if it cannot hold the images plus 8 GiB
+      refused if it cannot hold `POOL_NEED_MB = THIN_ALLOC_MB +
+      LAYER_RESERVE_MB + POOL_SLACK_MB`: the images' allocated size, a
+      3072 MiB reserve for the default layers built at first boot, and
+      8 GiB. The reserve is three times one web-set build's pool growth on
+      MINIS (856 MiB, its home excluded), rounded up to a GiB
 13. **Partitioning, encryption, LVM, filesystems, mount** — GPT: ESP + LUKS2
     (`cryptlvm`) → `vg0` with `root`, `swap` and `vm_pool`; FAT32 ESP at
     `/boot`, ext4 root, swap on.
@@ -286,29 +293,37 @@ install medium the launcher does this (*The install medium*).
     belongs to netVM. *(Until 2026-10-05 this step wrote a wired DHCP unit,
     `20-wired.network`, and enabled both; operator ruling R11 removed them.)*
 16. **Guest images** — each image is fetched into the target's `/var/tmp`
-    (URL source), checked, written to its LV (`vm_tpl_foundation`,
-    `vm_app_web`, `vm_app_office`, `vm_app_vault` thin, written sparse;
-    `vm_sys_netvm` linear) and read back byte for byte; the four thin images
-    are then made read-only.
-17. **T2** — the images' metadata in `/var/lib/katmate/`, netVM's kernel and
+    (URL source), checked, written to its LV (`vm_tpl_foundation` thin,
+    written sparse; `vm_sys_netvm` linear) and read back byte for byte; the
+    foundation is then made read-only. No app layer is imported: the layers
+    are built on the device at first boot (*First boot*, below).
+17. **T2** — `foundation.meta` in `/var/lib/katmate/` (no layer meta), netVM's kernel and
     initrd in `/var/lib/katmate/netvm/`, the MicroVM kernel and its
     provenance sidecar (checked, [ADR-034](adr/ADR-034.md)) in
     `/var/lib/katmate/kernels/`.
 18. **T1** — `/etc/katmate/vm/{netvm,app_web,app_personal,app_work,app_vault,app_sandbox}.toml`
     from `installer/t1/`, `root:root 0644`, created and never overwritten
-    ([ADR-032](adr/ADR-032.md) §1).
-19. **Home LVs and deltas** — `vm_<instance>_home`, 10G thin, ext4, `user/`
-    `1000:1000 0700`; `/var/lib/katmate/instances/<instance>.qcow2` over the
-    instance's app layer.
-20. **KatMate host parts** — `host/usr/` (units and `/usr/lib/katmate/`),
+    ([ADR-032](adr/ADR-032.md) §1). The five AppVMs' T1 files are seeded
+    here; their home LVs and deltas are not made at install, but at first
+    boot, once their layer is built.
+19. **T3 layer manifests and the builder's directories** — the release's
+    manifests (`web`, `office`, `vault`) in `/usr/lib/katmate/layer/`,
+    `root:root 0644`; `/etc/katmate/layer/` (the user's layer manifests,
+    empty, `root:root 0755`); `/var/log/katmate/builder/` (root `0700`).
+20. **KatMate host parts** — `host/usr/` (units, among them
+    `katmate-default-layers.service`, and `/usr/lib/katmate/`),
     `ping-client` and the host `waypipe` (`/opt/katmate/bin/`); vfio-pci for
     the chosen card in `/etc/modprobe.d/katmate-vfio.conf`;
     `/etc/sudoers.d/katmate-launch` for the user; the `waypipe-client` user
-    unit in `/etc/systemd/user/`.
+    unit in `/etc/systemd/user/`, and beside it
+    `katmate-default-layers-notify.{path,service}`.
 21. **Desktop** — `/etc/sway/config` (with an empty `outputs.conf` and the
     keyboard include), waybar and its menus, `km-launch`, `km-shot`,
-    `sway-session` and `sway-quiet` in `/usr/local/bin/`, wallpapers, greetd
-    with the sway session entry, and the KatMate Plymouth theme.
+    `sway-session`, `sway-quiet` and `km-default-layers-notify` in
+    `/usr/local/bin/`, wallpapers, greetd with the sway session entry, and
+    the KatMate Plymouth theme. The launcher's entries are generated once,
+    with no instance provisioned yet, so only the *KatMate: AppVMs* entry is
+    written; the app entries appear at first boot.
 
     Monitors are configured by the user after install, in
     `/etc/sway/outputs.conf` ([HOST-CONFIG.md § 8](HOST-CONFIG.md#8-sway-output-configuration)).
@@ -333,9 +348,13 @@ install medium the launcher does this (*The install medium*).
     and the vendor's IOMMU parameter.
 25. **Verification** — the boot files, the IOMMU parameters, `splash`; the
     user's `$6$` hash and root's lock; no `install.env`; an empty
-    `/etc/systemd/network`; every LV, T1 file, meta, kernel, delta, binary
-    and desktop file; `katmate-sys-driver@netvm` and `greetd` enabled, and
-    `waypipe-client` enabled globally.
+    `/etc/systemd/network`; the foundation's and netVM's LVs, every T1 file,
+    the foundation's meta, the T3 manifests, the kernels, binaries and
+    desktop files; `/etc/katmate/layer/` `0:0 755` and
+    `/var/log/katmate/builder/` `0:0 700`; `katmate-sys-driver@netvm`,
+    `katmate-default-layers` and `greetd` enabled, and `waypipe-client` and
+    `katmate-default-layers-notify.path` enabled globally. No layer, home or
+    delta is checked: none exists yet.
 
 Debugging aid: `KEEP_MOUNTS=yes ./install.sh` leaves `/mnt` mounted for
 inspection; otherwise a cleanup trap unmounts and deactivates `vg0`/`cryptlvm`
@@ -357,8 +376,34 @@ even on failure. Downloaded release files are removed either way.
   the splash; if Plymouth fails, on the text console (UNVERIFIED until the
   Cubi gate)
 - `visudo -c` over the new sudoers rule; enables `katmate-sys-driver@netvm`
-  (netVM starts at boot; AppVMs start from the menu) and `greetd`; enables
-  `waypipe-client` globally
+  (netVM starts at boot; AppVMs start from the menu),
+  `katmate-default-layers` (*First boot*, below) and `greetd`; enables
+  `waypipe-client` and `katmate-default-layers-notify.path` globally
+
+## First boot: the default layers
+
+The release carries no app layer. At every boot
+`katmate-default-layers.service` builds each release layer that has no meta
+yet ([ADR-043](adr/ADR-043.md), note of 2026-11-29), so on the first boot it
+builds `web`, `office` and `vault`, once netVM is up and has a network:
+
+- The layers are built one at a time, the one most AppVMs use first. After
+  each layer its AppVMs are provisioned (home LV and delta) and the menu is
+  refreshed, so the AppVMs appear in the launcher layer by layer.
+- Progress is shown as desktop notifications: at login the state of the
+  run, then each step as it happens. A boot with nothing to build shows
+  nothing.
+- The login is not delayed: the desktop comes up while the layers build.
+- Once every layer has a meta, the unit does nothing at boot.
+
+**An install without a network has no AppVMs** until netVM has one. Each
+boot tries again; with no network the run stops at the first layer's
+`apt-update` step, and the remaining layers wait for the next boot. Plug in
+the cable (or fix the uplink) and reboot.
+
+An AppVM that has only one of its home LV and delta is left as it is and
+reported as a critical notification; it is not repaired
+([open problem #71](OPEN-PROBLEMS.md)).
 
 ## Resulting disk layout
 
@@ -369,8 +414,12 @@ even on failure. Downloaded release files are removed either way.
 | `vg0/swap` | swap | — | = RAM |
 | `vg0/vm_sys_netvm` | ext4 (guest root) | — | netVM's image size (4G today), linear |
 | `vg0/vm_pool` | thin pool | — | the rest, less 1 GiB free in `vg0` |
-| `vg0/vm_tpl_foundation`, `vm_app_{web,office,vault}` | ext4 (guest roots), read-only | — | thin, in `vm_pool` |
-| `vg0/vm_<instance>_home` × 4 | ext4 | — | 10G thin each, in `vm_pool` |
+| `vg0/vm_tpl_foundation` | ext4 (guest root), read-only | — | thin, in `vm_pool` |
+| `vg0/vm_app_{web,office,vault}` | ext4 (guest roots), read-only | — | thin snapshots of the foundation, in `vm_pool`; built at first boot, not at install |
+| `vg0/vm_<instance>_home` × 5 | ext4 | — | 10G thin each, in `vm_pool`; made at first boot, after the instance's layer |
+
+At install the pool holds the foundation alone; the layers, homes and deltas
+appear at first boot.
 
 ## Tested / reference hardware
 
@@ -404,8 +453,9 @@ installer refuses it.
 - **Hibernation non-functional** — swap is sized = RAM, but there is no
   `resume` hook / kernel parameter. Either add resume support or shrink swap;
   on 32 GB machines this is currently dead disk space.
-- **App layers are full copies** — each app layer is installed as its own
-  thin LV holding the foundation's blocks too (about 2–3 GB more on disk than
-  thin snapshots would take). Importing them as snapshots is later work.
+- **App layers are full copies** — resolved 2026-11-29 (cu7): no layer is
+  imported any more; each is built on the device as a thin snapshot of the
+  foundation. *(Until then each app layer was installed as its own thin LV
+  holding the foundation's blocks too.)*
 - **Version header** — aligned 2026-10-04: the script header names the
   milestone (v0.2), not a script iteration counter.

@@ -401,7 +401,13 @@ repository.
     vault layers. In the `v0.2.0-beta` run the five deltas on MINIS were
     removed before the layers and made again by hand in `make_delta`'s form,
     T1 files and homes kept (operator ruling, rel2 D2). Source:
-    `rel2-report.md` D2.
+    `rel2-report.md` D2. **Since cu7** (`166f563`) the first boot's helper
+    `katmate-default-layers` provisions only an instance with neither home
+    nor delta; one with exactly one of the two is left as it is, reported
+    `PARTIAL` (critical notification), never repaired, and not a failure.
+    `katmate-generate-menu` skips a `class = app` T1 without a delta, with
+    one journal line (`logger -t katmate-generate-menu`); an instance with a
+    delta whose layer has no meta still refuses the whole set.
 
 72. **Bash readers drop NUL bytes.** `km_flat_read` (T1, `.d/uplink`) drops a
     NUL silently, and the parsed value changes: `cid = 2\03` reads as `23`.
@@ -412,7 +418,10 @@ repository.
     NUL; the others are unchanged.
 
 73. **Build logs are not rotated.** `/var/log/katmate/builder/` grows by one
-    directory per build, about 170 KB each.
+    directory per build, about 170 KB each. Since cu7 a boot-time build adds
+    one directory per layer per attempt: about 277 KB for the web set, 89 KB
+    for a failed offline build (MINIS, 2026-11-29). An offline host adds one
+    per boot.
 
 74. **cu6 branches not yet run on a host.** The generator's reserved-slot
     refusal; the builder's stale-`appvm`-node refusal and its hold release
@@ -421,4 +430,7 @@ repository.
 
 75. **Refused builds stay failed units.** `katmate-builder@` units that were
     refused or failed stay in `systemctl --failed` by ruling, so a health
-    check that expects no failed units reads them.
+    check that expects no failed units reads them. Since cu7 a failed
+    boot-time run also leaves `katmate-default-layers.service` failed
+    (`Result=exit-code`), with the failed builder unit beside it, until the
+    next boot or a successful run.

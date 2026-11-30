@@ -566,6 +566,17 @@ as ADR-031 says.**]**
 verification reads `systemctl is-enabled` in the target. *"The installer does
 not deploy the KatMate units at all yet"* below is superseded.
 
+**Note 2026-11-29 (cu7, `166f563`):** `katmate-default-layers.service`
+(enabled by `postinstall.sh`) is ordered after this unit
+(`After=katmate-sys-driver@netvm.service`) and never pulls it in: it has no
+`Wants=` or `Requires=` on netVM, so a netVM disabled here stays down across
+a reboot (operator's ruling D5). With netVM disabled and a layer to build,
+its readiness check fails loudly after 60 s (fixture only, not on a host).
+During a boot-time build, `systemd-analyze` counts the oneshot into
+userspace time (39.9 s against 2.2 s to `graphical.target`, MINIS), and
+`systemctl is-system-running` reads `starting` until the layers are built
+(inferred, not run). Neither delays `graphical.target` or the login.
+
 **Scope:** MINIS · **[OPEN]** — the template's `[Install]` carries
 `WantedBy=multi-user.target` since 2026-10-04 (operator ruling 1); the enable
 has not been run on MINIS, so no confidence marker yet

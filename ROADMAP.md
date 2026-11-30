@@ -197,6 +197,13 @@ depends on that daemon staying alive.
    the Cubi); the next release is cu6 + cu7. The Windows subsystem
    ([ADR-044](docs/adr/ADR-044.md)) comes after it, in the release after
    next. The text above is left as written.**]**
+   **[Note 2026-11-29: on-device default layers shipped in cu7** (`166f563`;
+   [ADR-043](docs/adr/ADR-043.md), note of 2026-11-29): the release carries
+   the foundation and netVM only, and `katmate-default-layers.service` builds
+   the default layers at boot. The next release is cu6 + cu7, with gate B1
+   on the Cubi as its gate once open problem #66 clears (operator's ruling,
+   2026-11-29). Windows comes after it. The text above is left as
+   written.**]**
 
 **Alpha integration** (operator ruling, 2026-09-21). A pre-loaded desktop —
 web, office/work, vault and personal AppVMs plus netVM — launched from a

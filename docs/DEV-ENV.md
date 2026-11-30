@@ -37,6 +37,11 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     `nf_conntrack_netlink` is loaded, cause unknown.
   - `host` is in `kvm`, `disk`, `hugepages`, `vfio`. Hugepages: see netVM,
     *Host configuration after the installer merge*.
+  - **Linger is enabled for `host`** (since 2026-10-01), so its user manager
+    outlives a logout. The repository sets no linger, so an installed host
+    has none: its user manager starts at login, which changes what a
+    user unit sees at login (*The default-layers unit*, below). Whether MINIS
+    keeps it is the operator's to decide.
 
 - **LAN** (operator, 2026-11-28). The segment `10.3.1.0/24` is static only;
   DHCP on the router is off. Router `10.3.1.1`, whose admin page answers only
@@ -230,7 +235,9 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     `delete --purge` asks for the instance name on a terminal only (a
     non-terminal stdin is refused) and discards typeahead before each prompt;
     an empty answer re-asks, up to three prompts, and a mismatch refuses at
-    once. A refusal removes nothing (cu5f). `--home-size` is the new home
+    once. A refusal removes nothing (cu5f). On MINIS a session cannot answer
+    the prompt: the operator runs `delete --purge` himself over `ssh -t`
+    (cu7). `--home-size` is the new home
     LV's size: default 10G, a whole number of GiB, refused above the thin
     pool's size and with `--reuse-home`, held by the LV and not by T1;
     `provision` always makes 10G (hs1).
@@ -255,6 +262,51 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     `/var/log/katmate/builder/` (empty, root 0700) since cu6; the test
     artefacts were removed. Recovery of a held slot 06: *Slot 06 recovery*
     below.
+  - **Layers since cu7:** the release's layers are T3 manifests at
+    `/usr/lib/katmate/layer/<layer>.toml`, built at boot by
+    `katmate-default-layers.service` (each one without a meta) or by hand with
+    `katmate-vm build <layer>`. A release carries no layer image.
+  - **The default-layers unit (cu7, `166f563`; ADR-043's note of
+    2026-11-29).** `katmate-default-layers.service` (T3, oneshot, ordered
+    after `katmate-sys-driver@netvm.service` and never pulling it in) runs
+    the T4 helper `/usr/lib/katmate/katmate-default-layers`; status in
+    `/run/katmate/default-layers/status`; the desktop's notifier is
+    `km-default-layers-notify` (`desktop/README.md`). Parameters:
+    [`docs/PARAMETERS.md`](PARAMETERS.md), *The default-layer unit*. Test
+    record, MINIS, 2026-11-29 (reports outside the repository):
+    - **T1, nothing to build:** exit 0, `STATE=nothing`, no builder started,
+      nothing outside the status changed.
+    - **T2, the web set** (test layer `cu7w`): built in 76 s, provisioned,
+      menu entries written; its AppVM launched and ran `foot`. Pool growth
+      931.84 MiB, of which the home 75.78 MiB: 856 MiB for the layer and the
+      delta. `LAYER_RESERVE_MB=3072` in `installer/install.sh` is three times
+      that, rounded up to a GiB. Two-package layers built in 22–30 s each,
+      about 247 MiB of pool growth each.
+    - **T3, offline** (uplink cable out): apt printed `Temporary failure
+      resolving` and `W: Some index files failed to download` and exited 0;
+      the `*_Packages` check in `guest.sh` turned that into `KMB-RESULT FAIL
+      apt-update 1` after 13 s. The second layer was not tried; the unit
+      failed (`Result=exit-code`); slot 06 was released and the snapshot
+      removed, only the log directory stayed. With the cable back both layers
+      built at the next start. The generator's skip ran live: the menu run
+      after the first layer logged one skip line for the instance whose layer
+      was still to come.
+    - **T4, a real boot** (one test layer unbuilt): netVM started by its own
+      enablement at 29.37 s, the oneshot after it; `multi-user.target` and
+      `graphical.target` were reached at 29.56 s, 37.7 s before the oneshot
+      ended, so greetd and the login were not delayed; the builder ran inside
+      the oneshot's window. The readiness poll took 6.1 s from netVM
+      `active` to PING answered and the slot 06 socket present.
+      `systemd-analyze` counted the oneshot into userspace time: 39.9 s,
+      against 2.2 s to `graphical.target`.
+    - **Notifications:** the path unit fired on the status rename; at login
+      the state was shown once; at a re-login the sway line started the
+      notifier, which stayed silent for a run already shown. With linger on
+      (above); an installed host's login path is inferred until B1.
+    - **Cleanup:** every test artefact removed; LVs, state directories, pool
+      percentages, `cid next` and slots back to the baseline.
+      `~/katmate-dev/cu7/` (scripts, outputs, `prev/`) is kept until the
+      release run.
   - **`katmate-alloc slot hold|unhold <netvm> <slot> <holder> <link_id>`**
     (cu6), for reserved slots only; `claim`, `find` and `release` refuse a
     match on a reserved slot, and `katmate-generate-env` refuses an instance
@@ -264,9 +316,10 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
   - **`/usr/lib/katmate/katmate-generate-menu`** `root:root 0755` (cu5, in
     the tree; was `installer/gen-desktop-entries`): `<t1-vm-dir> <t2-dir>
     <outdir>`, run by `katmate-vm menu` and once by the installer.
-  - **The tree's installed set is 21 files:** `host/usr`'s eighteen
-    (thirteen under `lib/katmate`, `layer-builder/guest.sh` among them, and
-    five units; `cp -a`, `installer/install.sh`) and
+  - **The tree's installed set is 23 files** (cu7): `host/usr`'s twenty
+    (fourteen under `lib/katmate`, `layer-builder/guest.sh` and
+    `katmate-default-layers` among them, and six units; `cp -a`,
+    `installer/install.sh`) and
     `ping-client`, `katmate-alloc`, `katmate-vm` (against that build output).
   - **`/etc/sudoers.d/katmate-launch`** `root:root 0440`, `ebfb91fe…`, staged
     in the Acer's ignored `local/etc/sudoers.d/` (HOST-CONFIG § 13).
@@ -358,7 +411,11 @@ scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/ho
    `/var/lib/katmate/instances/` whose backing file (`qemu-img info -U`) is
    one of the layers, then `lvchange -an` and `lvremove` the foundation and
    the three layers, each after the stuck-`jbd2` test (`docs/INVARIANTS.md`);
-   then `make foundation` and `make apps`.
+   then `make foundation` and `make apps`. **Since cu7** the release set is
+   the foundation and netVM only (`IMAGES=(foundation netvm)`, no layer
+   metas, no gate mode), so `make apps` no longer feeds the release; how
+   MINIS's own layers and deltas are renewed over the new foundation in this
+   run is not yet written (cu7-docs report).
 5. **netVM, with two reboots.** `systemctl disable katmate-sys-driver@netvm`
    → reboot → stuck-`jbd2` test → `lvchange -an` and `lvremove
    vg0/vm_sys_netvm` (no `-f`) → `build/netvm.sh` without
@@ -366,7 +423,7 @@ scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/ho
    `make-release.sh` refuses an open LV) → stuck-`jbd2` test →
    `make-release.sh` → `systemctl enable --now katmate-sys-driver@netvm`.
    netVM is never booted between its build and `make-release.sh`.
-6. **The instance deltas again**, over the new layers, in `katmate-vm`'s
+6. **The instance deltas again** (rel2's form, before cu7), over the new layers, in `katmate-vm`'s
    form: per instance `katmate-check-image --layer <layer>` for the LV,
    `katmate-activate-lvs --layer <layer>`, `qemu-img create -q -f qcow2 -F raw
    -b /dev/vg0/<layer LV> <delta> 10G`, mode `0644`; then `katmate-vm menu`.
@@ -406,6 +463,11 @@ KatMate. The signature goes back to MINIS for the install media.
 [`docs/INSTALL.md`](INSTALL.md): the ISO on one stick, every file of `out/`
 except the ISO plus `SHA256SUMS.asc` on a `KMRELEASE` disk, each checked
 after the write. The gate installs from them before anything is published.
+**Since cu7 the gate is ADR-043's B1** (operator's ruling, 2026-11-29; path
+P1, after open problem #66 clears): the Cubi's first boot builds `web`,
+`office` and `vault`. Record the pool's `Data%` before and after each layer;
+`LAYER_RESERVE_MB` (`installer/install.sh`) is corrected before publishing
+if `office` exceeds it.
 
 **5. Publish, after the Cubi gate passes** (Acer; `gh` logged in as KatMate).
 The upload took about two hours on the lab's LTE uplink.
