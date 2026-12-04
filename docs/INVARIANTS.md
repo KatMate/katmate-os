@@ -511,3 +511,22 @@ that found nothing** — make the condition true on purpose and see it noticed.
 - **With `panic=-1` a guest's console ends at its `Kernel Offset:` line:** no
   *"Rebooting in"*, no `---[ end Kernel panic`. Under `-no-reboot` QEMU exits
   66–460 ms after the panic line. (rp1, 2026-12-04, MINIS)
+- **swtpm with `--log fd=2` exits 1 with no message when stderr is the
+  journal,** and `--log file=/dev/stderr` is refused (*"Too many levels of
+  symbolic links"*); a log file in its state directory works. (w3,
+  2026-10-30, MINIS)
+- **A `DynamicUser=` unit cannot use `$STATE_DIRECTORY` under a root-`0700`
+  parent:** the variable names the symlink path, whose walk crosses that
+  parent. systemd 262 serves the state at `/var/lib/private/<dir>` through
+  an idmapped bind mount over a mode-755 tmpfs; on disk it is
+  `nobody:nobody`. Pass the private path. (w3, 2026-10-30, MINIS)
+- **`systemctl stop a b` stops neither when one of them is not loaded**
+  (*"Failed to enqueue jobs: Unit w3-key-p.service not loaded"*). (w3,
+  2026-10-30, MINIS)
+- **A loop device's `/sys/block/loopN/stat` does not count reads served from
+  the page cache,** so it can read near zero for an image that was just read
+  through it. (w3, 2026-10-30, MINIS)
+- **fish refuses a whole command line with `$|` inside double quotes,** so
+  an `ssh` line carrying a bash `$|` never runs. (w3, 2026-10-30)
+- **ntfs-3g's `ntfsls` and `ntfscat` match paths case-sensitively**
+  (`$Windows.~BT`, not `$WINDOWS.~BT`). (w3, 2026-10-30, MINIS)

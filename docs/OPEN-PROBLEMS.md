@@ -417,6 +417,14 @@ repository.
     (`--efi-boot-option-description=`, systemd 252+); it enters the tree once
     the cause is measured. `man bootctl` advises distributions against a
     branded option; recorded beside the ruling. (rp1, 2026-12-04)
+    The Cubi, by hand (operator, 2026-12-04): an option `katmate OS` written
+    with `efibootmgr` and put first survives a reboot, so the firmware keeps
+    an option written to it, and on the beta install the write inside the
+    chroot most likely did not happen. At every POST the AMI firmware puts
+    its own `UEFI OS` first again (`BootCurrent: 0001`, `BootOrder: 0001,
+    0000`), so on this firmware a written option is offered only in its boot
+    menu. Operator's ruling: firmware-specific, left as is; the system boots
+    through the fallback path, and the name does not enter the tree for now.
 
 80. **A guest panic ends its unit as a clean stop does.** Since `3b5b689`
     QEMU exits on a panic, and the unit reads `Result=success`,
