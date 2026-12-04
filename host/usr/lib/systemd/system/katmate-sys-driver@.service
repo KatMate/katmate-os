@@ -200,10 +200,12 @@ EnvironmentFile=-/run/katmate/vm/%i.env
 #     UNVERIFIED: QEMU's behaviour with topoext on an Intel host was never
 #     read, which is why the flag is no longer unconditional.
 Environment=KM_CPU_FLAGS=
+# (11) -no-reboot and panic=-1: a guest panic or reboot ends QEMU.
 ExecStart=/usr/bin/qemu-system-x86_64 \
     -enable-kvm \
     -nodefaults \
     -no-user-config \
+    -no-reboot \
     -object memory-backend-memfd,id=mem,size=${KM_MEM},share=on \
     -machine q35,accel=kvm,memory-backend=mem \
     -cpu host${KM_CPU_FLAGS} \
@@ -219,7 +221,7 @@ ExecStart=/usr/bin/qemu-system-x86_64 \
     -device vhost-vsock-pci,guest-cid=${KM_CID} \
     -kernel ${KM_KERNEL} \
     -initrd ${KM_INITRD} \
-    -append "root=${KM_ROOT_DEVICE} rw console=ttyS0 ipv6.disable=1" \
+    -append "root=${KM_ROOT_DEVICE} rw console=ttyS0 panic=-1 ipv6.disable=1" \
     -drive file=${KM_ROOTFS_DEV},if=none,id=disk0,format=raw,cache=none,aio=threads,discard=ignore,detect-zeroes=off \
     -device virtio-blk-pci,drive=disk0,iothread=iothread0 \
     -drive file=/run/katmate/cfgdisk/%i.img,if=none,id=cfg0,format=raw,readonly=on \

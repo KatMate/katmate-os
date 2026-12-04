@@ -123,6 +123,7 @@ EnvironmentFile=-/run/katmate/vm/%i.env
 #     already checked by katmate-generate-env's km_check_instance
 #     ([a-z][a-z0-9_]*, at most 63 bytes) before ExecStart= runs, and
 #     katmate-init checks it again.
+# (7) panic=-1 ends QEMU on a guest panic, through -no-reboot.
 ExecStart=/usr/bin/qemu-system-x86_64 \
     -enable-kvm \
     -nodefaults \
@@ -137,7 +138,7 @@ ExecStart=/usr/bin/qemu-system-x86_64 \
     -serial chardev:console0 \
     -object memory-backend-memfd,id=mem,size=${KM_MEM},share=on \
     -kernel ${KM_KERNEL} \
-    -append "root=/dev/vda rw rootfstype=${KM_ROOTFSTYPE} console=ttyS0 reboot=t ipv6.disable=1 km.name=%i" \
+    -append "root=/dev/vda rw rootfstype=${KM_ROOTFSTYPE} console=ttyS0 reboot=t panic=-1 ipv6.disable=1 km.name=%i" \
     -object iothread,id=iothread0 \
     -drive file=${KM_DELTA},if=none,id=disk0,format=qcow2,cache=none,aio=threads \
     -device virtio-blk-device,drive=disk0,iothread=iothread0 \

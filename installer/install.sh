@@ -1154,6 +1154,9 @@ test -f /mnt/boot/initramfs-linux-hardened.img     || die "initramfs missing"
 [[ "$(awk -F: '$1 == "root" {print substr($2, 1, 1)}' /mnt/etc/shadow)" == '!' ]] \
   || die "/etc/shadow: root is not locked"
 [[ ! -e /mnt/root/install.env ]] || die "/root/install.env still present on the target"
+USER_GROUPS="$(arch-chroot /mnt id -nG "$USERNAME")" || die "cannot read the groups of $USERNAME on the target"
+[[ " $USER_GROUPS " != *" disk "* ]] \
+  || die "$USERNAME is in the disk group on the target: write access to the LUKS mapping, the root LV and the raw disk (SECURITY-MODEL gap 16)"
 
 grep -q "cryptdevice=UUID=${LUKS_UUID}:cryptlvm" /mnt/boot/loader/entries/katmate.conf \
   || die "cryptdevice missing from the boot entry"
