@@ -3,8 +3,9 @@
 # ADR-011 build/update, ADR-005 direct-kernel, LVM-thin per ADR-010 rev 2026-06)
 #
 # Builds the single shared RO-frozen thin base  vg0/vm_tpl_foundation  from
-# scratch, then freezes it. App-layers (app-layer.sh) are thin SNAPSHOTS of
-# this LV. This is build-order step 2.
+# scratch, then freezes it. App layers are thin SNAPSHOTS of this LV, built on
+# the device by `katmate-vm build` (ADR-043, ADR-045). This is build-order
+# step 2.
 #
 #   lvcreate -T (thin) -> lvchange -K -ay -> mkfs.ext4 (bare, whole-device)
 #   -> debootstrap trixie -> apt base -> custom kernel .deb
@@ -23,7 +24,7 @@
 #    nothing starts them. dpkg's claim on /usr/sbin/init is diverted in step 6.
 #
 # Migrated from the pre-revision qcow2/nbd mechanism (old foundation.sh) to the
-# LVM-thin mechanism, matching app-layer.sh (commit cff4880). The waypipe
+# LVM-thin mechanism (commit cff4880). The waypipe
 # source-build + purge is carried over from the old script (ADR-008).
 
 set -euo pipefail
@@ -93,8 +94,8 @@ mkfs.ext4 -q -L katmate-found "/dev/$VG/$FOUNDATION_LV"
 # Mount ONLY the bare ext4 here. The pseudo-filesystems (/proc /sys /dev) are
 # mounted AFTER debootstrap — on a fresh fs those mount points do not exist yet
 # (debootstrap creates them). mount_root() in lib.sh does both at once, which is
-# correct for app-layer.sh (it mounts an already-debootstrapped snapshot) but
-# wrong for a from-scratch foundation, so we stage the mounts manually here.
+# correct for an already-debootstrapped tree but wrong for a from-scratch
+# foundation, so we stage the mounts manually here.
 mount "/dev/$VG/$FOUNDATION_LV" "$MNT"
 MOUNTED="$MNT"               # arm cleanup's umount_root
 
@@ -410,6 +411,6 @@ else
 fi
 
 log "$FOUNDATION_LV ready: RO-frozen thin foundation."
-log "Next: sudo make app-web / sudo make app-vault (thin snapshots of this LV)."
+log "Next: the app layers are built on the device: sudo katmate-vm build <layer>, or sudo katmate-vm build --rebuild <layer> for a built one (ADR-043, ADR-045)."
 log "Reminder: 'lvchange -K -ay $VG/$FOUNDATION_LV' is required before each boot."
 log "Kernel boots host-side via -kernel ($KERNEL_VMLINUZ); not in the image."

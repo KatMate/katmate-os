@@ -139,9 +139,9 @@ repository.
      `build/foundation.sh`'s preflight; `KERNEL_PROVENANCE` in
      `foundation.meta` (step 10); the sidecar installed at step 11
      (`build/foundation.sh:268–274`; `build/netvm.sh:345–347` writes the same
-     way) and copied by `Makefile:44–47`. Steps 10–11 executed 2026-09-26.
-     The sidecar is not sourceable; readers parse `^KEY=` as `meta_get()` in
-     `build/app-layer.sh:101` does.
+     way) and copied by `Makefile:42–43`. Steps 10–11 executed 2026-09-26.
+     The sidecar is not sourceable; readers parse `^KEY=` as `km_meta_get()`
+     in `host/usr/lib/katmate/katmate-lib.sh` does.
    - **Open:** nothing reads or checks the sidecar at install or launch;
      ADR-034 § A.3's presence check is blocked by #25. Closes when the
      pipeline carries and checks the record. A release-blocker candidate: a
@@ -163,18 +163,11 @@ repository.
    from netVM* is not taken (carried by [ADR-037](adr/ADR-037.md)).
 
 25. **`KERNEL_SRC_DIR` derives from `$HOME` and resolves under `/root`.**
-   `build/config.sh:33` defaults to `$HOME/katmate-kernels`; both scripts that
-   read it run as root, giving `/root/katmate-kernels`, which does not exist.
-   `build/katmate-update.sh:114` dies there with a wrong cause (`:115`) and
-   `:121` logs the wrong path; `build/foundation.sh:52,53,132` prints it in
-   diagnostics only; `Makefile:23,45,47` hardcodes the right path and is
-   unaffected. Fails safe (dies before any mutation). Blocks [ADR-034](adr/ADR-034.md) § A.3's
+   `build/config.sh:33` defaults to `$HOME/katmate-kernels`; the script that
+   reads it runs as root, giving `/root/katmate-kernels`, which does not exist.
+   `build/foundation.sh:52,53,132` prints it in diagnostics only; `Makefile:19`
+   hardcodes the right path and is unaffected. Blocks [ADR-034](adr/ADR-034.md) § A.3's
    presence check (pointer in `ROADMAP.md`). Not fixed.
-
-26. **`katmate-update.sh` refuses an instance delta of unknown app type.** The
-   triggering `scratch.qcow2` is deleted (2026-09-27); **open:** any delta whose
-   suffix is not in `APP_TYPES` still makes `--dry-run` fatal (see #57).
-   `scratch_home.img` remains (#42).
 
 28. **No bound on an instance name's length.** `km_check_instance`
    (`host/usr/lib/katmate/katmate-lib.sh:67`, `^[a-z][a-z0-9_]*$`) is the only
@@ -229,7 +222,7 @@ repository.
    in a throwaway overlay; `/usr/sbin/init` must stay katmate-init. The
    read-back guard (`5d32dd0`) is observed only in its passing arm.
 
-37. **Built LVs remain active after `make foundation` / `make app-web`.**
+37. **Built LVs remain active after `make foundation`.**
    `lv_deactivate` (`build/lib.sh`) runs `lvchange -an … 2>/dev/null || true`
    and swallows failure. Open count 0, so not a hold. Why they stay active is
    unmeasured.
@@ -299,15 +292,6 @@ repository.
    `MAX_PAYLOAD` (64 KiB) before ERR. The peer is the host (TCB; see #18).
    **Open:** whether to reject before the body again (R145; ADR-039's note of
    2026-10-03). Line numbers are stale since `2a9e638`.
-
-57. **`katmate-update` maps an instance delta to its app type by the name's
-   suffix.** `build/katmate-update.sh:160–161`, `:193–195`
-   (`type="${base##*_}"`); `:164` dies outside `APP_TYPES` (`:64`). `app_web`
-   and `app_vault` map by coincidence; `app_personal`, `app_work` and
-   `app_sandbox` abort the whole update before anything is rebuilt. Lines as of
-   `799a79b`. **Open:** read the type from the T1 `manifest` key or the delta's
-   backing file (R149). ai4's entry is in the archived
-   [`docs/SESSIONS.md`](https://github.com/KatMate/katmate-os/blob/v0.2.0-alpha2/docs/SESSIONS.md).
 
 59. **Why the Windows guest rebooted itself overnight in w2 is not known.**
    Windows ended the RAIL session at 00:11:07 (report time, zone not

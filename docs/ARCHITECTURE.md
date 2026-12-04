@@ -220,6 +220,11 @@ by `katmate-vm renew <name>`, homes untouched; that carries out step 1's
 `build/katmate-update.sh` is to be removed in its own commit. The text above
 is left as written.**]**
 
+**[Note 2026-11-30: the removal is done** (rm1): `build/katmate-update.sh` and
+`build/app-layer.sh` are removed. Layers are built only on the device
+(`katmate-vm build`, `build --rebuild`), and deltas are renewed by
+`katmate-vm renew`. The text above is left as written.**]**
+
 Principles: immutability, reproducibility (foundation rebuilt from defined
 sources, never hand-edited), strict system/data separation, user transparency,
 minimal TCB.

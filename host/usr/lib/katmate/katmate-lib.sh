@@ -347,9 +347,10 @@ km_manifest_canonical() {
 
 # --- T2: <image>.meta --------------------------------------------------------
 # Flat KEY=value, the foundation.meta pattern (ADR-030 T2). Read with sed and
-# never sourced: build/app-layer.sh states the reason and it holds here with
-# more force — these run before QEMU in the launch path, and executing a data
-# file to read it would make a T2 file a code path.
+# never sourced: a script should not execute a data file to read it, even a
+# root-owned one under /var/lib. Here that holds with more force — these run
+# before QEMU in the launch path, and executing a data file to read it would
+# make a T2 file a code path.
 km_meta_get() {
     local file="$1" key="$2"
     sed -n "s/^${key}=//p" "$file" | head -n1

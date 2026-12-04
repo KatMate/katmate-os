@@ -150,7 +150,7 @@ cmp -s <(tar -xOf /dev/vdd manifest) \
 printf 'KMB-MANIFEST packages=%s run=%s sha256=%s\n' "${#PKGS[@]}" "${#RUNS[@]}" \
   "$(tar -xOf /dev/vdd manifest | sha256sum | cut -d' ' -f1)"
 
-# --- build: app-layer.sh's steps, against vdb --------------------------------
+# --- build: the layer's packages, against vdb ---------------------------------
 phase mount
 mkdir -p "$T"
 mount -t ext4 /dev/vdb "$T"
@@ -188,8 +188,7 @@ printf 'KMB-RESOLV ok\n'
 rm -rf "$T"/var/lib/apt/lists/* 2>/dev/null || true
 
 # vm-agent reads this once at start and refuses every RUN without it (ADR-043
-# §5): one name per line, the manifest's order. Transcribed from
-# build/app-layer.sh, read back the same way.
+# §5): one name per line, the manifest's order, read back after the write.
 phase runlist
 [[ ! -L "$T/etc/katmate" && ! -L "$T/etc/katmate/run-whitelist" ]] \
   || die "the image carries a symlink at /etc/katmate or /etc/katmate/run-whitelist"

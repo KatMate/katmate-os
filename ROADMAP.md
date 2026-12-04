@@ -211,6 +211,11 @@ depends on that daemon staying alive.
    R5 passed on MINIS; R4 is taken in the release run. The removal of
    `build/app-layer.sh` and `build/katmate-update.sh` follows in its own
    commit. The text above is left as written.**]**
+   **[Note 2026-11-30: the removal is done** (rm1): `build/app-layer.sh` and
+   `build/katmate-update.sh` are removed, with the Makefile's `app-*`, `apps`
+   and `clean` targets; layers are built only on the device
+   ([ADR-043](docs/adr/ADR-043.md), [ADR-045](docs/adr/ADR-045.md)). The text
+   above is left as written.**]**
 
 **Alpha integration** (operator ruling, 2026-09-21). A pre-loaded desktop —
 web, office/work, vault and personal AppVMs plus netVM — launched from a

@@ -442,7 +442,7 @@ scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/ho
    [ADR-045](adr/ADR-045.md); operator's ruling). The foundation only: the
    stuck-`jbd2` test (`docs/INVARIANTS.md`), `lvchange -an` and `lvremove`
    without `-f`, then `make foundation`. The layers and the instance deltas
-   stay, and `make apps` is not run: since cu7 the release set is the
+   stay, and no layer is built on the host: since cu7 the release set is the
    foundation and netVM only (`IMAGES=(foundation netvm)`, no layer metas,
    no gate mode). The layers are thin snapshots, so removing the foundation
    LV leaves them intact; that is what lets them stand as generation A until

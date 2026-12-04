@@ -7,8 +7,8 @@
 #
 # The T4 executables run from copies whose path constants (and the uid guards)
 # are rewritten to a fixture tree; every rewrite must match, or the harness
-# stops. What this cannot reach: app-layer.sh (root, LVM, mount), vm-agent and
-# katmate-alloc's pool (cargo test, agent/), and katmate-launch's routed start
+# stops. What this cannot reach: the layer builder (root, LVM, a VM), vm-agent
+# and katmate-alloc's pool (cargo test, agent/), and katmate-launch's routed start
 # (root, /run/katmate, a netVM).
 #
 # Usage: host/tests/test-layer-run.sh      exit 0 = every case passed

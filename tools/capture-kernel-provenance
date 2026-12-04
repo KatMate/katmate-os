@@ -50,7 +50,7 @@
 # parentheses, so `. file` fails on it, and SRC_DIRTY_PATHS is a path list.
 # Inventing a quoting convention foundation.meta does not use would make one
 # format look like two. EVERY READER PARSES ^KEY= AND TAKES THE REST OF THE LINE
-# VERBATIM, as build/app-layer.sh:101 meta_get() already does with sed.
+# VERBATIM, as km_meta_get() in katmate-lib.sh does with sed.
 #
 # ---------------------------------------------------------------------------
 # Four bounds, stated so a later reader does not "fix" them:

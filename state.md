@@ -19,6 +19,8 @@ and [docs/DECISIONS.md](docs/DECISIONS.md).
 - **The release run waits for #66.** It is cu6 + cu7 + l71, with gate B1 on
   the Cubi as the release candidate's gate (path P1) and ADR-045's R4 on
   MINIS ([docs/DEV-ENV.md](docs/DEV-ENV.md), *Release run*, step 2 item 4).
+- **The host-side layer builder and update orchestrator removed** (rm1,
+  ADR-045's deferred removal); open problems #26 and #57 closed with them.
 - MINIS: `7.3.6-hardened1-1`, `ssh host@10.3.1.171`; the LAN is static only
   ([docs/DEV-ENV.md](docs/DEV-ENV.md), *LAN*).
 - **Windows moves to the release after next**; w3's findings are not yet in
@@ -43,11 +45,10 @@ Full list: [docs/OPEN-PROBLEMS.md](docs/OPEN-PROBLEMS.md).
 1. The release run, once #66 clears, with B1 on the Cubi and ADR-045's R4 on
    MINIS; it records the pool's `Data%` per layer and corrects
    `LAYER_RESERVE_MB` before publishing if office exceeds it.
-2. Removal of `build/app-layer.sh` and `build/katmate-update.sh`.
-3. Post-release backlog: #63, #64, per-VM vCPU and memory limits, a named
+2. Post-release backlog: #63, #64, per-VM vCPU and memory limits, a named
    UEFI boot entry (`KatMate OS`), `make-release.sh`'s message for an LV held
    by `jbd2`.
-4. The Windows arc: w3's findings into ADR-044.
+3. The Windows arc: w3's findings into ADR-044.
 
 ## Leftovers and waits on the operator
 

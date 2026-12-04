@@ -24,7 +24,7 @@ templates, kernels, or forwarding layers. See [ADR-001](docs/adr/ADR-001.md).
 - **Guests:** minimal Debian stable MicroVMs with a custom-built LTS kernel, direct kernel boot
 - **Communication:** AF_VSOCK only — control and GUI; no guest network exposure for the control plane. There is no host↔guest file-transfer opcode: FILEGET/FILEPUT were retired before the first release (2026-10-06)
 - **GUI forwarding:** Waypipe over VSOCK into the host Wayland compositor (Sway by default, Hyprland optional — [ADR-016](docs/adr/ADR-016.md))
-- **Template model:** versioned immutable base images + per-AppVM overlays; updates handled by `katmate-update`, transparent to the user
+- **Template model:** versioned immutable base images + per-AppVM overlays; layers rebuilt by `katmate-vm build --rebuild` and instances renewed by `katmate-vm renew` ([ADR-045](docs/adr/ADR-045.md)), transparent to the user
 
 ## Known limitations (beta)
 

@@ -1,11 +1,11 @@
 # Katmate OS — build pipeline helpers (ADR-011, LVM-thin per ADR-010 rev 2026-06)
-# Sourced by foundation.sh and app-layer.sh. Not executed directly.
+# Sourced by foundation.sh, netvm.sh, iso.sh, tools/make-release.sh and
+# build/tests/test-resolv-link.sh. Not executed directly.
 #
 # Guests use direct kernel boot (ADR-005): a BARE ext4 filesystem on the whole
-# device — no partition table, no ESP. The app-layer is an LVM thin SNAPSHOT of
-# the frozen foundation; we mount the LV block device directly (/dev/$VG/$lv),
-# there is no nbd and no qcow2 in the layering path (qcow2 survives only as the
-# deploy-time per-instance RW delta — not built here).
+# device — no partition table, no ESP. We mount the LV block device directly
+# (/dev/$VG/$lv); there is no nbd and no qcow2 in the layering path (qcow2
+# survives only as the deploy-time per-instance RW delta — not built here).
 
 log() { echo -e "\n==> $*"; }
 die() { echo -e "\nERROR: $*" >&2; exit 1; }
@@ -15,29 +15,19 @@ require_root() {
 }
 
 # --- state for cleanup() -----------------------------------------------------
-MOUNTED=""          # mountpoint of the app-layer root, if mounted
+MOUNTED=""          # mountpoint of the image root, if mounted
 ACTIVE_LV=""        # vg/lv we activated and must deactivate on cleanup
-SNAP_CREATED=""     # vg/lv of a snapshot we created (for failure rollback)
+SNAP_CREATED=""     # vg/lv of a thin LV we created (for failure rollback)
 FREEZE_DONE=""      # set once the snapshot is RO-frozen (then we do NOT remove it)
 
-# Create a thin snapshot of the frozen foundation. Snapshot originates WRITABLE
-# (Vwi) — required so the manifest can be installed before the RO-freeze.
-# Proven command (no --size, no -T: origin is already a thin LV):
-#     lvcreate -s --name <snap> <vg>/<origin>
-lv_snapshot_create() {
-  local snap="$1" origin="$2"      # bare LV names
-  lvcreate -s --name "$snap" "$VG/$origin"
-  SNAP_CREATED="$VG/$snap"
-}
-
 # Create a fresh thin LV in the pool (the foundation base). Originates WRITABLE
-# so debootstrap + the manifest install can run before the RO-freeze. Unlike a
-# thin snapshot, this needs the pool (-T $VG/$POOL) and a virtual size (-V).
+# so debootstrap + the manifest install can run before the RO-freeze. It needs
+# the pool (-T $VG/$POOL) and a virtual size (-V).
 #     lvcreate -T $VG/$POOL -V <size> --name <lv>
 lv_thin_create() {
   local lv="$1" size="$2"          # bare LV name, e.g. 8G
   lvcreate -T "$VG/$POOL" -V "$size" --name "$lv"
-  SNAP_CREATED="$VG/$lv"           # reuse the failure-rollback slot
+  SNAP_CREATED="$VG/$lv"           # arms cleanup's failure rollback
 }
 
 # RO-frozen thin LVs (and fresh thin snapshots) carry the skip-activation 'k'
@@ -115,9 +105,10 @@ resolv_link_install() {
 }
 
 # Read-back: die unless /etc/resolv.conf is exactly the relative link and no
-# /run/resolv.conf (file or link) exists in the image. Run before freeze, and by
-# app-layer.sh on the foundation it snapshots, so a layer built before this
-# change is refused rather than extended.
+# /run/resolv.conf (file or link) exists in the image. Run before freeze. The
+# layer builder (layer-builder/guest.sh) runs its own copy on the foundation it
+# snapshots, so a foundation built before this change is refused rather than
+# extended.
 resolv_link_check() {
   local mnt="$1" got
   got="$(readlink "$mnt/etc/resolv.conf" || true)"
@@ -162,7 +153,7 @@ chroot_run() {
 # The sidecar is PARSED, never sourced. It is deliberately not sourceable —
 # BANNER carries spaces and unescaped parentheses, so `. file` fails on it
 # (tools/capture-kernel-provenance:46-53 states this and why). ^KEY= with sed,
-# exactly as build/app-layer.sh:101 meta_get() already reads foundation.meta.
+# exactly as km_meta_get() in katmate-lib.sh reads a meta.
 #
 # Absent is not refused (ADR-034): a kernel with no sidecar still builds and the
 # meta records KERNEL_PROVENANCE=absent, stating honestly that provenance was not

@@ -1,8 +1,9 @@
 # Katmate OS — build pipeline shared config (ADR-011, LVM-thin per ADR-010 rev 2026-06)
-# Sourced by foundation.sh and app-layer.sh. Not executed directly.
+# Sourced by foundation.sh, netvm.sh and tools/make-release.sh. Not executed
+# directly.
 
 # --- version pins (reproducibility: ADR-011 — DEFERRED, see note) ------------
-# These are retained for when katmate-update makes determinism meaningful.
+# These are retained for when a rebuild pipeline makes determinism meaningful.
 # NOT yet applied to the build: foundation/app layers use plain `debootstrap
 # trixie` / `apt-get` against current packages (the RO-frozen LV is the
 # effective pin). Do not wire SNAPSHOT into apt sources until the rebuild
@@ -16,7 +17,6 @@ ARCH="amd64"
 VG="vg0"
 POOL="vm_pool"
 FOUNDATION_LV="vm_tpl_foundation"     # thin, RO-frozen — the single shared base
-APP_LV_PREFIX="vm_app_"               # app-<type> -> vm_app_<type> (e.g. vm_app_web)
 
 # --- netVM uplink: guest PCI address (ADR-037 R4, R10, R12, R13) -------------
 # The ONE build-side source of the uplink's guest PCI address. build/netvm.sh
@@ -68,15 +68,15 @@ KATMATE_KERNELS_DIR="$KATMATE_STATE_DIR/kernels"
 # --- foundation build metadata (ADR-019) --------------------------------------
 # Host-side source of truth for the active foundation version. Written by
 # foundation.sh after a successful RO-freeze; read by the instance launch
-# preflight (host waypipe --version vs meta — refuse loudly on mismatch) and
-# updated by katmate-update at each release bump.
+# preflight (host waypipe --version vs meta — refuse loudly on mismatch).
 FOUNDATION_META="$KATMATE_STATE_DIR/foundation.meta"
 
 # --- app-layer metadata, one per image (ADR-030 T2, ADR-032 §5) --------------
 # Naming: app-<type>.meta, after the IMAGE (app-<type>, ADR-010/ADR-014), NOT
 # after the manifest. A bare `web.meta` sitting beside foundation.meta would
-# read as metadata about manifests/web.toml. Composed by app-layer.sh, which
-# owns the <type>; kept here so the location is stated in one place.
+# read as metadata about manifests/web.toml. Written on the device by
+# katmate-builder-finish (ADR-043, ADR-045); stated here so the location is
+# stated in one place.
 #   $KATMATE_STATE_DIR/app-<type>.meta
 # KatMate waypipe patch queue (ADR-019, strip & harden only). May not exist
 # yet — patch level 0 until the scaffold lands.

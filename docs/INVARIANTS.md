@@ -146,7 +146,7 @@ that found nothing** — make the condition true on purpose and see it noticed.
 - **Image builds need host IPv6 off.** The pref-100 `unreachable` rule is
   permanent since R97 (installed by `proton.conf`'s `PostUp`). No script
   checks it: the session checks before every host-side build that fetches
-  (`iso.sh`, foundation, `build/app-layer.sh`, `netvm.sh`) that `ip -6 rule
+  (`iso.sh`, foundation, `netvm.sh`) that `ip -6 rule
   list` shows `100: from all unreachable`, and stops otherwise — it neither
   adds nor removes it (R98, superseding R93; rel2 D5). Builder-VM builds
   (`katmate-builder@`, `katmate-vm build`, the boot-time default layers)

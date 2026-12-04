@@ -86,7 +86,8 @@ echo "==> 5. install on an already-linked tree -> idempotent"
 d="$(tree relinked)"
 ln -s ../run/resolv.conf "$d/etc/resolv.conf"
 expect_ok "check passes before (the foundation carries the link)" resolv_link_check "$d"
-# app-layer.sh's build-time copy: explicitly into the image's run/.
+# The layer builder's build-time copy (layer-builder/guest.sh): explicitly into
+# the image's run/.
 echo "nameserver 192.0.2.53" >"$T/host-resolv.conf"
 cp "$T/host-resolv.conf" "$d/run/resolv.conf"
 expect_eq "the chroot-side view reads the copy through the link" \
@@ -99,7 +100,7 @@ expect_eq "copy removed from run/" "$(ls -A "$d/run")" ""
 
 echo "==> 6. host-side cp through the relative link (GNU coreutils, measured 9.11)"
 # 6a: with the link dangling -- the state of every built layer -- cp refuses to
-# write through it. This is why app-layer.sh copies explicitly into run/.
+# write through it. This is why the layer builder copies explicitly into run/.
 d="$(tree through)"
 ln -s ../run/resolv.conf "$d/etc/resolv.conf"
 expect_die "cp through the dangling relative link is refused" \

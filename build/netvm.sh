@@ -5,7 +5,7 @@
 # app-layer. It does NOT share the foundation, carries full systemd (with
 # dhcpcd, not networkd, on the uplink), boots q35 with a passed-through NIC
 # (vfio), holds its own PRIVILEGED control agent (netvm-agent), and updates on
-# its own track (netvm-update), never via katmate-update. See ADR-021.
+# its own track (netvm-update). See ADR-021.
 #
 # Divergences from foundation.sh (deliberate, per ADR-021 / ADR-018):
 #   - STANDALONE LINEAR RW LV, not thin and not in a snapshot chain (netVM is
@@ -157,7 +157,7 @@ if lvs "$DEV" >/dev/null 2>&1; then
 fi
 
 # --- 1. standalone linear RW LV ----------------------------------------------
-# NOTE: lib.sh has lv_thin_create / lv_snapshot_create but no linear helper.
+# NOTE: lib.sh has lv_thin_create but no linear helper.
 # netVM is intentionally NOT thin (nobody's backing store), so create directly.
 # Promote to lib.sh:lv_linear_create once a second sysVM needs it (ADR-021 B).
 log "Creating standalone linear RW LV $DEV ($NETVM_LV_SIZE)"
@@ -202,8 +202,7 @@ deb $SECURITY_MIRROR ${DEBIAN_SUITE}-security main non-free-firmware
 APT
 
 # --- 4. install package manifest ---------------------------------------------
-# Manifest: one package per line, '#' comments and blanks ignored. Parser is
-# bit-for-bit identical to app-layer.sh so the two never diverge on the format.
+# Manifest: one package per line, '#' comments and blanks ignored.
 #
 # Set MODULES=most BEFORE installing the kernel: linux-image-amd64's postinst
 # generates the initramfs itself, and with this conf already in place it makes a
@@ -560,7 +559,7 @@ f="$NETVM_LINK_DIR/60-katmate-uplink.link"
   || die "build gate: uplink: $f does not carry exactly Path=pci-$NETVM_UPLINK_PCI_ADDR and Name=uplink0"
 log "Build gate OK: 17 katmate .link files — 16 slots, and the uplink on pci-$NETVM_UPLINK_PCI_ADDR"
 
-# --- 5b. clean apt state (same hygiene as app-layer.sh) -----------------------
+# --- 5b. clean apt state ------------------------------------------------------
 log "Cleaning apt state inside image"
 chroot_run "$NETVM_MNT" apt-get clean
 rm -f "$NETVM_MNT/etc/resolv.conf"                        # build-time DNS only
