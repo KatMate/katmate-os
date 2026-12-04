@@ -13,8 +13,8 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
 `app_personal` 22, `app_work` 23, `app_vault` 24, `app_sandbox` 25.
 
 - **Host** (Arch): Ryzen 7 8745H, AMD-Vi + vfio. `vg0`: `root` 100G, `swap` 12G,
-  `vm_pool` thin pool. Kernel `7.3.6-hardened1-1`, booted 2026-11-28 13:44:14
-  (read 2026-11-28, cu6); a stock Arch kernel is also installed (`7.2.9-arch1-1`
+  `vm_pool` thin pool. Kernel `7.3.7-hardened1-1`, booted 2026-12-04 10:10:37
+  (read 2026-12-04, rp1); a stock Arch kernel is also installed (`7.2.9-arch1-1`
   tree in `/usr/lib/modules` on 2026-10-14, not re-read). `systemctl --failed`
   is empty (2026-11-28). `qemu-system-x86` 11.1.3, `edk2-ovmf` 202608-1.
   Guest microVM kernel `6.12.87` at `/home/host/katmate-kernels/`
@@ -154,7 +154,8 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     hash-first check against it is the next session's first action. Deltas stay
     `host:host`, T1 files hand-installed.
 
-- **app_web** (CID 21, slot 01, `LINK_ID` 201): routed T1 (`be542506…`,
+- **app_web** (CID 21; slot and `LINK_ID` are claimed per run by
+  `katmate-alloc`, the first `LINK_ID` 1000): routed T1 (`be542506…`,
   `identity = false` with its NEEDS REVIEW comment); delta
   `/var/lib/katmate/instances/app_web.qcow2` (renamed from `test_web.qcow2`,
   R69) on `vm_app_web`; home `vm_app_web_home`, 10G ext4, **linear**, which
@@ -164,7 +165,7 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
   and ADR-038's gates were taken on it (init with R91). `app_web.con` must
   not run beside the unit, and its argv has no network device.
 
-- **app_personal** (CID 22, slot 02, `LINK_ID` 202; `ai1`, 2026-10-02).
+- **app_personal** (CID 22; `ai1`, 2026-10-02).
   `class = app`, `manifest = web`, `netvm = netvm`, `persistence = persistent`,
   `identity = true` (ADR-014's `personal`), `disposable = false`, `mem = "2G"`,
   `vcpus = 2`.
@@ -182,7 +183,7 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     `/run` owner is written per start and gone after a reboot. Per-instance
     values: `docs/PARAMETERS.md`.
 
-- **app_work** (CID 23, slot 03, `LINK_ID` 203; `ai3`, R128). As
+- **app_work** (CID 23; `ai3`, R128). As
   `app_personal`, with `manifest = office`.
   - **T1** `/etc/katmate/vm/app_work.toml`, `root:root 0644`, `bd7f7acc…`.
   - **Delta** `/var/lib/katmate/instances/app_work.qcow2` on
@@ -503,7 +504,8 @@ after the write. The gate installs from them before anything is published.
 P1, after open problem #66 clears): the Cubi's first boot builds `web`,
 `office` and `vault`. Record the pool's `Data%` before and after each layer;
 `LAYER_RESERVE_MB` (`installer/install.sh`) is corrected before publishing
-if `office` exceeds it.
+if `office` exceeds it. B1 also checks that the desktop user is not in `disk`
+(`id -nG`, open problem #63) and records `efibootmgr -v` (open problem #79).
 
 **5. Publish, after the Cubi gate passes** (Acer; `gh` logged in as KatMate).
 The upload took about two hours on the lab's LTE uplink.

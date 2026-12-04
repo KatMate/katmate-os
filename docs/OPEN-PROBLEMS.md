@@ -328,17 +328,10 @@ repository.
    Membership in `disk` gives write access to the LUKS mapping, the host root
    LV and the raw NVMe device (SECURITY-MODEL gap 16, note of 2026-10-14).
    `installer/postinstall.sh:28` creates the user with `-G wheel` only, so a
-   fresh install is not affected today; nothing checks it.
-   **Open:** a check that refuses ([ADR-041](adr/ADR-041.md) item 3).
-
-64. **No product unit sets `panic=`, so a guest that panics at boot leaves its
-   QEMU and unit running indefinitely.** Not Windows-specific. The AppVM units
-   (`katmate-app-routed@`, `katmate-app-offline@`) carry `-no-reboot`, so
-   `panic=1` on their command line would end the QEMU.
-   **`katmate-sys-driver@` has no `-no-reboot`:** `panic=1` alone would make a
-   panic loop; it needs both. Observed in w2 with a gateway whose delta was
-   smaller than its layer. Recorded, not fixed ([ADR-041](adr/ADR-041.md)
-   item 4). Source: `w2-report.md` H4, S3.3.
+   fresh install is not affected today.
+   **2026-12-04:** `install.sh` refuses it in *Verification* (`3b5b689`); the
+   check's logic ran only in a fixture (rp1). Closes when the Cubi's next
+   install runs it (B1) ([ADR-041](adr/ADR-041.md) item 3).
 
 66. **Install media and release runs are refused from about 2026-11-01 until
    `archlinux-keyring` extends two packager keys.** With the keyring of
@@ -350,11 +343,11 @@ repository.
    `ISO_VALID_UNTIL`). The `v0.2.0-beta` run met the window: its medium was
    built 2026-10-23 and released 2026-10-24 (68 and 67 days left). The next
    release run needs a keyring in which those keys reach past its date plus
-   60 days. **Read 2026-11-28:** `core` still ships `archlinux-keyring
+   60 days. **Read 2026-12-04:** `core` still ships `archlinux-keyring
    20260909`; `539DFD48135182EF` and its subkey `A85E811EB4CA2E08` still
-   expire 2026-12-31. The upstream commit *"Extend expiry of juergen's"*
-   (2026-11-23) is not yet in a release, and the next release run waits for
-   it. A constraint on the release date, not a defect. The 60 is
+   expire 2026-12-31. The upstream commits extending juergen's (2026-11-23),
+   alerque's and andrewSC's keys are not yet in a tag (latest `20260909`), and
+   the next release run waits for it. A constraint on the release date, not a defect. The 60 is
    duplicated in the two scripts by operator ruling (2026-10-23); it moves to
    `build/lib.sh` with the next change to `build/iso.sh`. Source:
    `iso1-report.md` H3.7, `rel1-report.md` §5, `rel2-report.md`.
@@ -412,3 +405,28 @@ repository.
 78. **netVM agent lint.** `cargo clippy --workspace` reports 14 warnings in
     `netvm-agent` (13 "doc list item overindented" in `op.rs`, 1
     `is_multiple_of` in `netlink.rs`), which predate l71. (l71, 2026-11-30)
+
+79. **An installed system boots through the firmware's fallback option, not
+    one of its own.** The Cubi's `v0.2.0-beta` install (operator's read,
+    2026-12-04): `BootOrder: 0001`, `Boot0001* UEFI OS` ->
+    `\EFI\BOOT\BOOTX64.EFI`, and no option written by `bootctl install`.
+    Not known whether the write inside `arch-chroot` did not happen
+    (`bootctl` 262.2 runs with `--graceful` in a chroot, so a failed write
+    does not fail the install) or the firmware dropped it. The operator's
+    name for the option is `katmate OS`
+    (`--efi-boot-option-description=`, systemd 252+); it enters the tree once
+    the cause is measured. `man bootctl` advises distributions against a
+    branded option; recorded beside the ruling. (rp1, 2026-12-04)
+
+80. **A guest panic ends its unit as a clean stop does.** Since `3b5b689`
+    QEMU exits on a panic, and the unit reads `Result=success`,
+    `ExecMainStatus=0`, *"Deactivated successfully."*, as after a SHUTDOWN;
+    only the serial console tells them apart. Candidate, unmeasured: a
+    pvpanic device with QEMU's `-action panic=exit-failure`. (rp1,
+    2026-12-04, MINIS)
+
+81. **After a routed start whose guest panics, `katmate-launch` waits out its
+    30 s PING and keeps the slot.** The unit had ended within 4 s and
+    `ExecStopPost=` had removed the slot's `appvm` node, but the owner and
+    the NETCFG link stayed until `katmate-launch --stop`. (rp1 P2,
+    2026-12-04, MINIS)

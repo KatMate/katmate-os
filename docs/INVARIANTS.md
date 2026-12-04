@@ -502,3 +502,12 @@ that found nothing** — make the condition true on purpose and see it noticed.
 - **A fresh delta is 196768 B; one boot writes about 1.5 MiB into it.** A
   fresh delta is byte-identical for the same backing path. (l71, 2026-11-30,
   MINIS)
+- **`echo "$(ts) rc=$?"` prints the substitution's status, not the previous
+  command's.** Take `rc=$?` first. (rp1, 2026-12-04)
+- **`bootctl` inside a chroot runs with `--graceful`** (262.2: *"Running in a
+  chroot, enabling --graceful."*), so a failed EFI-variable write does not
+  fail `bootctl install`. Only an `efibootmgr` read shows the option exists
+  (open problem #79). (rp1, 2026-12-04)
+- **With `panic=-1` a guest's console ends at its `Kernel Offset:` line:** no
+  *"Rebooting in"*, no `---[ end Kernel panic`. Under `-no-reboot` QEMU exits
+  66–460 ms after the panic line. (rp1, 2026-12-04, MINIS)
