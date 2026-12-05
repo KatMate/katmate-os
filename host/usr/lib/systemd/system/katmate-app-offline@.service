@@ -49,27 +49,30 @@ Type=simple
 #
 #  0. rm -f of this instance's projection — `+`, uid 0 (ADR-037 R84). The unit-
 #     level form of katmate-generate-env's "nothing stale survives every exit
-#     path". Steps 1-3 below refuse BEFORE the generator runs, and a projection
+#     path". Steps 1-4 below refuse BEFORE the generator runs, and a projection
 #     survives a stop and a failed start (ADR-032's note of 2026-08-22), so
-#     without this line a start refused at step 1-3 would leave the PREVIOUS
+#     without this line a start refused at step 1-4 would leave the PREVIOUS
 #     start's projection standing in /run, readable and wrong. [offline] In
 #     the routed template this line also protects its ExecStopPost=; this
 #     template has none, and the line is kept for the stale-projection reason
 #     alone. The path is literal and built from %i alone: a unit name cannot
 #     carry a `/`.
-#  1. katmate-check-image   — plain file reads. Kernel, <image>.meta, and the
+#  1. katmate-check-io-uring — kernel.io_uring_disabled must be 2 (ADR-004).
+#                             After step 0, which runs on every start.
+#  2. katmate-check-image   — plain file reads. Kernel, <image>.meta, and the
 #                             instance delta <instance>.qcow2.
-#  2. katmate-check-waypipe — the ADR-019 version lock. An offline AppVM runs
+#  3. katmate-check-waypipe — the ADR-019 version lock. An offline AppVM runs
 #                             waypipe too (ADR-032 §2): its GUI crosses vsock,
 #                             not a network.
-#  3. katmate-activate-lvs  — `+`, uid 0. lvchange -K -ay on the foundation and
+#  4. katmate-activate-lvs  — `+`, uid 0. lvchange -K -ay on the foundation and
 #                             the app layer, -ay on the home LV; the LV
 #                             existence checks.
-#  4. katmate-generate-env  — `+`, uid 0 (ADR-030 §8). The projection and the
+#  5. katmate-generate-env  — `+`, uid 0 (ADR-030 §8). The projection and the
 #                             profile check (ADR-032 §6). [offline] No slot:
 #                             the generator runs its slot lookup for
 #                             app-routed only.
 ExecStartPre=+/usr/bin/rm -f /run/katmate/vm/%i.env
+ExecStartPre=/usr/lib/katmate/katmate-check-io-uring
 ExecStartPre=/usr/lib/katmate/katmate-check-image %i
 ExecStartPre=/usr/lib/katmate/katmate-check-waypipe
 ExecStartPre=+/usr/lib/katmate/katmate-activate-lvs %i

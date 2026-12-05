@@ -8,6 +8,8 @@
 # never enabled, so no [Install].
 #
 # The unit owns QEMU's lifetime and the cleanup (cu6 ruling R2):
+#   ExecStartPre=  katmate-check-io-uring — kernel.io_uring_disabled must be 2
+#       (ADR-004). A refusal here leaves no record, so the finish undoes nothing.
 #   ExecStartPre=+ katmate-builder-prepare — manifest, data disk, slot 06 held
 #       through katmate-alloc (one build at a time), the snapshot, NETCFG ADD,
 #       and the projection below. Writes the per-run record the finish reads.
@@ -45,6 +47,7 @@ After=local-fs.target
 
 [Service]
 Type=simple
+ExecStartPre=/usr/lib/katmate/katmate-check-io-uring
 ExecStartPre=+/usr/lib/katmate/katmate-builder-prepare %i
 EnvironmentFile=-/run/katmate/builder/%i/env
 ExecStart=/usr/bin/qemu-system-x86_64 \

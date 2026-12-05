@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# katmate-check-io-uring — io_uring disabled for every process, as an ExecStartPre=
+#
+# T4 (ADR-032 §2): reads /proc, writes nothing, decides binarily. The host runs
+# with io_uring disabled (ADR-004), set by /usr/lib/sysctl.d/90-katmate.conf.
+# QEMU runs its event loops on io_uring whenever the kernel admits it, whatever
+# aio= says, so every QEMU unit checks the value before it starts instead of
+# assuming it.
+#
+# Takes no arguments.
+
+set -euo pipefail
+
+# shellcheck disable=SC2034
+KM_PROG="katmate-check-io-uring"
+# shellcheck source=host/usr/lib/katmate/katmate-lib.sh
+source /usr/lib/katmate/katmate-lib.sh
+
+(( $# == 0 )) || km_usage "$KM_PROG takes no arguments (got: $*)"
+
+KNOB="/proc/sys/kernel/io_uring_disabled"
+CONF="/usr/lib/sysctl.d/90-katmate.conf"
+
+val="$(cat -- "$KNOB")" \
+    || km_die "cannot read $KNOB, so the io_uring posture is unknown. It must be 2, set by $CONF (ADR-004)."
+
+[[ "$val" == 2 ]] \
+    || km_die "kernel.io_uring_disabled is '$val', not 2: io_uring is not disabled for every process. $CONF sets it (ADR-004); 'systemd-analyze cat-config sysctl.d' shows whether a later file overrides it, and 'systemctl restart systemd-sysctl' applies it."
+
+km_log "io_uring disabled for every process (kernel.io_uring_disabled = 2)"

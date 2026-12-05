@@ -43,6 +43,7 @@ RuntimeDirectoryPreserve=yes
 #
 # Order is by cost, so a mismatch fails before any device is activated:
 #
+#  0. katmate-check-io-uring — kernel.io_uring_disabled must be 2 (ADR-004).
 #  1. katmate-check-image   — plain file reads, unprivileged. Kernel, initrd and
 #                             <image>.meta. It does NOT check the rootfs LV: LVM
 #                             metadata is unreadable below uid 0 (measured — `lvs`
@@ -72,6 +73,7 @@ RuntimeDirectoryPreserve=yes
 #
 # katmate-check-waypipe is deliberately absent: a sysVM runs no waypipe. It
 # belongs to the two AppVM profiles.
+ExecStartPre=/usr/lib/katmate/katmate-check-io-uring
 ExecStartPre=/usr/lib/katmate/katmate-check-image %i
 ExecStartPre=+/usr/lib/katmate/katmate-activate-lvs %i
 ExecStartPre=+/usr/lib/katmate/katmate-generate-env %p %i
