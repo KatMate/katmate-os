@@ -459,6 +459,10 @@ scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/ho
    `make-release.sh` refuses an open LV) → stuck-`jbd2` test →
    `make-release.sh` → `systemctl enable --now katmate-sys-driver@netvm`.
    netVM is never booted between its build and `make-release.sh`.
+   After the first reboot, `sysctl kernel.io_uring_disabled` reads `2`: the
+   first observation of `90-katmate.conf` applied at boot
+   ([HOST-CONFIG](HOST-CONFIG.md) § 17); the enable at the end logs the
+   check's *"io_uring disabled for every process"* line in netVM's start.
 6. **[2026-11-30: replaced by item 4 since [ADR-045](adr/ADR-045.md); the
    rest is left as written.]** **The instance deltas again** (rel2's form, before cu7), over the new layers, in `katmate-vm`'s
    form: per instance `katmate-check-image --layer <layer>` for the LV,

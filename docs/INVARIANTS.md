@@ -530,3 +530,38 @@ that found nothing** — make the condition true on purpose and see it noticed.
   an `ssh` line carrying a bash `$|` never runs. (w3, 2026-10-30)
 - **ntfs-3g's `ntfsls` and `ntfscat` match paths case-sensitively**
   (`$Windows.~BT`, not `$WINDOWS.~BT`). (w3, 2026-10-30, MINIS)
+- **QEMU ≥ 10.2 runs its event loops on io_uring whenever the kernel admits
+  it, whatever `aio=` says,** and falls back to epoll without a message.
+  Read `/proc/<pid>/fd` for `anon_inode:[io_uring]`, not the command line;
+  `kernel.io_uring_disabled = 1` admits root (ADR-004, note of 2026-12-05).
+  (w3d E0, 2026-12-05, MINIS)
+- **`kernel.io_uring_disabled` cannot be lowered from `2` at run time**
+  (*"sysctl: setting key "kernel.io_uring_disabled": Invalid argument"*), so
+  a test of a refusal fakes the value for one unit (HOST-CONFIG § 17). (rp2,
+  2026-12-05, MINIS)
+- **A Claude Code `!` command cannot ask for the SSH key's passphrase**
+  (`ssh_askpass … No such file or directory`), so a session's `git fetch`
+  fails unless the key is in an agent before `claude` starts
+  (`eval (ssh-agent -c); ssh-add` in fish). (rp2, 2026-12-05, Acer)
+- **A guest's own power-off is not a successful Windows install:** a failed
+  first boot (*"Status: 0xc000000d"*) powers itself off about a minute
+  later. (w3c C3d, 2026-12-05, MINIS)
+- **A `readonly=on` NVMe drive is writable as far as Windows knows**
+  (`IsReadOnly False`); QEMU logs *"aio failed: Operation not permitted"* for
+  each refused write, thousands per install, harmlessly. (w3c, 2026-12-04,
+  MINIS)
+- **Windows Setup numbers an AHCI `ide-hd` disk 0 ahead of an NVMe disk,**
+  so `DiskID 0` wipes it; two NVMe disks are numbered by PCI address. (w3b,
+  w3c, 2026-12-04, MINIS)
+- **A `snapshot=on` overlay is an unlinked qcow2 in `$TMPDIR`,** invisible
+  by name; copy it through `/proc/<pid>/fd/<n>` before QEMU exits. (w3b,
+  2026-12-04, MINIS)
+- **e1000e without `romfile=` adds PXE and HTTP boot options per NIC,** and
+  OVMF spends minutes on them after a failed CD boot. (w3b, 2026-12-04,
+  MINIS)
+- **`awk 'BEGIN{print t+30}'` prints an epoch as `1.76489e+09`,** so every
+  wait computed from it is 0 s. Use `printf "%.3f"`. (w3c, 2026-12-04)
+- **`virt-fw-vars` 26.10 has no option for a file-path `BootNext`;** write
+  it with `--set-json` (`{"name": "BootNext", "guid":
+  "8be4df61-93ca-11d2-aa0d-00e098032b8c", "attr": 7, "data": "0000"}`).
+  (w3b, 2026-12-04)

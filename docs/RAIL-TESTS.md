@@ -4,6 +4,86 @@ Test records for Windows application windows via RDP RemoteApp (RAIL,
 MS-RDPERP). The plan these tests serve is `ROADMAP.md` § *Windows application
 windows via RDP RemoteApp*. Newest first.
 
+## RAIL test w3b–w3d — the install path on MINIS (2026-12-04/05)
+
+**Context:** Three spikes for [ADR-044](adr/ADR-044.md)'s open items, by
+hand, no repository change. What they mean for ADR-044: its revision note of
+2026-12-05. No RAIL session was opened.
+
+**Environment:** host kernel `7.3.7-hardened1-1`, systemd 262.2, QEMU 11.1.4,
+edk2-ovmf 202611-1, swtpm and libtpms 0.10.2-2, virt-firmware 26.10-2. Medium
+I1 (§ w3), read-only on `/dev/loop0`. The ODT folder from the N95 PC (Office
+16.0.17932.21140, en-US only); its `config.xml` also names `VisioProRetail`,
+removed from the spike's copies only. Install shape as w3's, with the
+answer ISO on `ide-cd`; `kernel.io_uring_disabled` read `1` throughout.
+
+**w3b — `BootNext`, the ODT disk, the debug port (2026-12-04)**
+- L0: w3's stall reproduced once (attempt 1's shape). Followed by no stall,
+  one run each: isa-debugcon alone (writing 0 B), a serial port with VNC, a
+  serial port with no boot entry of ours. A serial port alone, or with an
+  HMP socket and no client: one core busy, boot options only at +134 s.
+- OVMF's debug port 0x402 wrote 0 B in both documented forms (the package
+  README's and `firmware.json`'s).
+- L1: `BootNext` = `Boot0000` *"file bootmgr.efi"*, read back after
+  `--set-json`, was consumed; the CD prompt timed out, then PXE and HTTP boot
+  on both NICs. I1's UEFI El Torito image holds only `\EFI\BOOT\BOOTX64.EFI`.
+- One key (fallback): Setup waited on *"Select language settings"*. With the
+  en-US WinPE component: *"Windows 11 installation has failed"*;
+  `setupact.log` (on the ODT overlay) *"Wiping disk [0]"*, then
+  *"ExecuteCurrentOperations reported disk full"*: the ODT `ide-hd` was
+  disk 0.
+- `snapshot=on`: source opened `O_RDONLY`, overlay an unlinked qcow2 in
+  `TMPDIR`, peak 295 MB.
+
+**w3c — the medium as a stick (2026-12-04/05)**
+- The stick: MBR, one FAT32 partition `ESD-USB`, I1's 969 files copied
+  unmodified, `\odt\` beside them, and a decoy `autounattend.xml`
+  (`ComputerName` `DECOY-STICK`); `-drive …,readonly=on` on NVMe `0x8`.
+- C2, headless: 0 of 5 reached WinPE in 60 s, one core busy in each; the
+  stall without any boot entry of ours.
+- C3 (VGA + HMP polled every 10 s, no key): Setup from the firmware's own
+  `Boot0004` for the stick. WinPE component with only `WillShowUI Never`:
+  *"0x8007000D – 0x40029"*. C3b, full en-US component: **deployed in
+  8 min 14.5 s**, Office in 118 s, the CD's answer file applied, 3410
+  *"aio failed: Operation not permitted"* (writes to the stick refused).
+- C4 (no VGA, no monitor): stalled after the boot manager started, 6045
+  sectors read; C4b (VGA, no monitor): the same, after a two-minute firmware
+  stall that resumed by itself; C3d (C3b's shape): the boot manager's
+  *"Status: 0xc000000d"* at the first boot, then the guest's own power-off.
+- D1, the stall read: `CPU 0/KVM` running in guest mode, three vCPUs in
+  `kvm_vcpu_block`, the main loop in `ppoll` with a 71 453 s timeout,
+  eventfd 6 written every 5 s and never read, two `[io_uring]` descriptors,
+  swtpm idle with empty sockets. D2 (no TPM device): stalled in the firmware.
+
+**w3d — io_uring denied (2026-12-05)**
+- E0: no sysctl file and no command-line parameter sets the `1`. netVM's
+  QEMU held three `[io_uring]` with completed work. Under
+  `SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register` QEMU
+  holds `[eventpoll]` at the same descriptors and says nothing.
+- E1, C2's shape with the filter: **5 of 5 reached WinPE** by +30 s
+  (1 083 630 sectors), no core busy.
+- E2 (filter, no display device): OOBE completed, `ImageState`
+  `IMAGE_STATE_COMPLETE`, then `SetupPlatform.exe /postoobe` never returned
+  (stopped at 72 min); no `deploy.log`.
+- E2b (filter, `-device VGA,addr=0x1`, no monitor, no key): **deployed in
+  6 min 48.4 s**, Office in, `deploy.log` ending *"powering off in 30 s"*.
+- E3 (E2b's domain, no display device, `-no-reboot`, the link NIC on a
+  dgram pair with no peer bound): TCP 3389 listening 8.8 s after boot; the
+  first-boot task logged the certificate (`CN=win_w3`, SHA-256
+  `DECD52AF…4933`, bound to RDP-Tcp), Secure Boot on, the TPM owned, and
+  powered off at 23.9 s.
+
+**Pitfalls found**
+- HMP `screendump` needs a display device (*"There is no console to take a
+  screendump from"*).
+- `xorriso` refuses a loop device unless named `stdio:`, and
+  `-extract_boot_images` writes libisofs's estimated El Torito size (5 GB).
+- Guest logs written before `deploy.ps1` sets `RealTimeIsUniversal` run one
+  hour behind the host (QEMU's RTC is UTC).
+
+**Not run:** RDP on the link, WG2–WG7, `ev2.ps1` (#59); a repeat of E2 or
+E2b; what E2's post-OOBE step waited on; why C3d's boot manager failed.
+
 ## RAIL test w3 — the Windows class, deployed headless (2026-10-30)
 
 **Context:** A spike for [ADR-044](adr/ADR-044.md)'s mechanisms (WG1,
@@ -35,8 +115,10 @@ root with the product units' `-sandbox` line, a transient unit with a
 **Runs on I3 (Pro)**
 - Attempts 1–2 (no display device; then a VGA device and no monitor): one
   core busy, nothing written; stopped at 3 min 04 s and 1 min 27 s.
-- D1–D7, with the dev diagnosis drop-in (an HMP monitor; VNC in D1 only);
-  none counts for WG1:
+- D1–D7, with the dev diagnosis drop-in: attempt 2's VGA device plus an HMP
+  monitor, polled for screendumps (VNC in D1 only); none counts for WG1.
+  *[Corrected 2026-12-05: written as "an HMP monitor" alone. The stall's
+  cause is in § w3b–w3d.]*
   - D1: *"BdsDxe: starting Boot0000 "file cdboot_noprompt.efi" from
     \efi\microsoft\boot\cdboot_noprompt.efi"*, then *"Press any key to boot
     from CD or DVD......"* and *"BdsDxe: No bootable option or device was

@@ -78,11 +78,14 @@ The entire topology is two fields on `Vm`: `netvm` (whom do I route through) and
 - Core stack: systemd, systemd-networkd/-resolved, nftables, QEMU/KVM.
 - QEMU is currently installed as `qemu-full`; reduction to `qemu-base` is under
   evaluation to shrink the TCB (MicroVM machine type needs no GUI frontends).
-- Operational consequence of the hardened kernel: io_uring is disabled
-  (`kernel.io_uring_disabled = 2`), so VM launch scripts use `aio=threads`
-  instead of `aio=io_uring`. Live on MINIS since 2026-07-23. Not merely a
-  constraint: io_uring is among the most CVE-dense kernel subsystems and this
-  path runs host-side, driven by guest I/O patterns.
+- io_uring is disabled for every process: KatMate sets
+  `kernel.io_uring_disabled = 2` in `/usr/lib/sysctl.d/90-katmate.conf`, and
+  every QEMU unit refuses to start when it reads anything else
+  ([ADR-004](adr/ADR-004.md), note of 2026-12-05). `linux-hardened` leaves it
+  at `1`, which admits root, and QEMU ≥ 10.2 runs its event loops on io_uring
+  whenever admitted, whatever `aio=` says. The launchers use `aio=threads`.
+  Not merely a constraint: io_uring is among the most CVE-dense kernel
+  subsystems and this path runs host-side, driven by guest I/O patterns.
 
 ### Storage layout
 

@@ -186,6 +186,48 @@ descriptor question once.
 
 # Boot and firmware
 
+## 17. `kernel.io_uring_disabled = 2` — set by KatMate, checked at every VM start
+
+**Scope:** all · **[AUTO]** since rp2 (`e5a89f5`) · **[V]** 2026-12-05 on
+MINIS, by restart, not by boot
+
+**Requirement** ([ADR-004](adr/ADR-004.md), note of 2026-12-05): io_uring
+disabled for every process. `linux-hardened` leaves the value at `1`, which
+admits root; QEMU runs as root (#17) and, from 10.2, runs its event loops on
+io_uring whenever admitted, whatever `aio=` says.
+
+**What sets and checks it.** Both are tracked files that the installer
+copies with the rest of `host/usr`:
+- `/usr/lib/sysctl.d/90-katmate.conf`: `kernel.io_uring_disabled = 2`,
+  applied by `systemd-sysctl.service` at boot;
+- `/usr/lib/katmate/katmate-check-io-uring`, an `ExecStartPre=` in all four
+  QEMU units: first in `katmate-sys-driver@` and `katmate-builder@`, right
+  after the projection cleanup (`rm -f /run/katmate/vm/%i.env`) in
+  `katmate-app-offline@` and `katmate-app-routed@`, so that a refused start
+  leaves no stale projection. All four units order after
+  `systemd-sysctl.service` through default dependencies (rp2 P0).
+
+**Applied on MINIS, 2026-12-05 (rp2).** Before, the value read `1`, and
+netVM's QEMU held three `anon_inode:[io_uring]`. After the deploy and
+`systemctl restart systemd-sysctl` it read `2`. The kernel then refused to
+lower it (*"sysctl: setting key "kernel.io_uring_disabled": Invalid
+argument"*): once `2`, it holds until the next boot. MINIS's next boot is
+the first observation of the file applied at boot.
+
+**Failure mode — loud since rp2, silent before it.** A host reading anything
+but `2` refuses to start every VM, netVM included: the unit fails at the
+check with *"kernel.io_uring_disabled is '1', not 2: …"*, before QEMU
+starts. Before rp2 nothing noticed the `1`, and QEMU used io_uring.
+- **Deploying the units by hand without `90-katmate.conf`** (or a later file
+  in `/etc/sysctl.d` that sets another value) stops every VM on that host.
+  The Cubi's `v0.2.0-beta` install reads `1`: the units go there with the
+  next release, together with the file.
+- A value of `2` set at run time cannot be undone without a reboot, so a
+  test of the refusal fakes the value per unit (rp2 P2b:
+  `BindReadOnlyPaths=` of a file holding `1` over
+  `/proc/sys/kernel/io_uring_disabled`, in a runtime drop-in). The check
+  runs without `+` and sees the fake; the `+` steps do not.
+
 ## 15. Host kernel command line
 
 **Scope:** MINIS · **[LIVE]** · **[V]** 2026-10-04

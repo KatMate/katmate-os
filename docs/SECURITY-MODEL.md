@@ -248,10 +248,14 @@ it as root. Gap #11.
 
 ### Host block I/O
 
-`aio=threads`, not `aio=io_uring`. The immediate cause is the hardened kernel
-(`kernel.io_uring_disabled = 2`), but the choice is independently justified:
-io_uring is among the most defect-dense kernel subsystems, and this path runs
-host-side driven by guest I/O patterns. Public material bearing on this choice
+`aio=threads`, not `aio=io_uring`, and io_uring disabled for every process:
+`kernel.io_uring_disabled = 2`, set by KatMate's own sysctl file and checked
+at the start of every QEMU unit ([ADR-004](adr/ADR-004.md), note of
+2026-12-05). `aio=` alone does not keep QEMU off io_uring: QEMU ≥ 10.2 runs
+its main loop on it whenever the kernel admits it, and `linux-hardened`'s own
+`1` admits root. The choice is independently justified: io_uring is among
+the most defect-dense kernel subsystems, and this path runs host-side driven
+by guest I/O patterns. Public material bearing on this choice
 — including material about QEMU's own device models — is recorded in
 `docs/OBSERVATIONS.md` §1.
 

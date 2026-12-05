@@ -252,10 +252,10 @@ repository.
    malformed image at a test boot. Source: `r8-impl-B` § 6.
 
 47. **The `katmate-lib.sh` header is stale.** `:7` speaks of *"three of the four
-   executables"*; six source it (`katmate-check-waypipe`,
-   `katmate-check-image`, `katmate-build-cfgdisk`, `katmate-generate-env`,
-   `katmate-activate-lvs`, `katmate-publish-nics`). A comment-only fix, its own
-   commit.
+   executables"*; seven source it (`katmate-check-waypipe`,
+   `katmate-check-image`, `katmate-check-io-uring`, `katmate-build-cfgdisk`,
+   `katmate-generate-env`, `katmate-activate-lvs`, `katmate-publish-nics`). A
+   comment-only fix, its own commit.
 
 48. **netVM forwarding with a failed ruleset — the fail-closed half.**
    `ip_forward` is now set by `katmate-ip-forward.service` (`Requires=`/
@@ -438,3 +438,9 @@ repository.
     `ExecStopPost=` had removed the slot's `appvm` node, but the owner and
     the NETCFG link stayed until `katmate-launch --stop`. (rp1 P2,
     2026-12-04, MINIS)
+
+82. **`crashhelper` segfaults in app_web's guest about 4 s into boot.** Seen
+    once on the guest console during rp2 P3 (*"crashhelper[64]: segfault at 0
+    ip 000055ee3a5ddff8 … error 6 in crashhelper[…]"*); the start, RUN and
+    the page load were not affected. Not investigated: which package ships it, whether it
+    recurs, and whether other AppVMs show it. (rp2 P3, 2026-12-05, MINIS)

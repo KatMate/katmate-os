@@ -253,11 +253,12 @@ the orchestrator's check of the server; it never commits on an unconfirmed
 Everything in the repository is **en_US** — code, comments, diagnostics, commit
 messages, documentation (decided 2026-08-09).
 
-**A delegated session writes en_US throughout — its chat output and its report
-included.** The Slovenian working dialogue is the operator's own chat, not this
-one. A report is the input from which en_US repository content is written, so a
-Slovenian report inserts a translation step between the measurement and the
-record, and translation is where wording drifts.
+**A delegated session's report is en_US**, and so is everything it writes
+into the repository. **Its chat follows the operator:** when he writes in
+Slovenian, the session may answer him in Slovenian (operator ruling,
+2026-10-16). A report is the input from which en_US repository content is
+written, so a Slovenian report inserts a translation step between the
+measurement and the record, and translation is where wording drifts.
 
 `tools/validate-properties.fish` and `bin/katmate-cid` are still Slovenian; that
 translation is a named open item and its own commit, not something to do in

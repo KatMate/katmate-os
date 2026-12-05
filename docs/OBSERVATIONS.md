@@ -121,6 +121,12 @@ immediate cause was `kernel.io_uring_disabled = 2` on `linux-hardened`,
 with the secondary reasoning that io_uring is defect-dense and this path
 runs host-side driven by guest I/O patterns.
 
+*Note (2026-12-05):* the value was `1`, not `2`, and `aio=threads` did not
+keep QEMU off io_uring: QEMU ≥ 10.2 runs its main loop on it whenever the
+kernel admits it, and root was admitted. KatMate sets `2` itself since rp2
+([ADR-004](adr/ADR-004.md), note of 2026-12-05). The material below bears on
+the choice unchanged.
+
 **`[V]` The hardening default is common enough to be designed around.**
 Cloud Hypervisor's v52.0 release notes (2026-05-14) describe fixing an
 AIO-backend regression specifically for "hosts with io_uring disabled
