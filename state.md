@@ -73,4 +73,4 @@ Full list: [docs/OPEN-PROBLEMS.md](docs/OPEN-PROBLEMS.md).
   `/home/host/release-v0.2.0-beta/`, and fz1's `~/.local/bin/menu-power` and
   `~/.config/waybar/config.disabled`.
 - **MINIS, to decide:** linger for `host` (since 2026-10-01).
-- **Operator:** ROADMAP candidates; GitHub issues for beta feedback.
+- **Operator:** ROADMAP candidates.

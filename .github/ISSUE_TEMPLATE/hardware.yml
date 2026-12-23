@@ -1,0 +1,57 @@
+name: Hardware report
+description: KatMate OS on your machine, whether it worked or not.
+labels: [hardware]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reports of machines that work are as useful as reports of machines that do not.
+
+        The preflight only reads the machine and changes nothing. [docs/INSTALL.md](https://github.com/KatMate/katmate-os/blob/main/docs/INSTALL.md), *Preflight*, says how to run it.
+  - type: input
+    id: release
+    attributes:
+      label: Release
+      description: The tag in the name of the ISO or the release archive.
+      placeholder: v0.2.0-beta
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Installed, everything works
+        - Installed, with problems
+        - The installer refused or failed
+        - Preflight only, not installed
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: Model, CPU and RAM.
+      placeholder: MINISFORUM UM870, Ryzen 7 8745H, 32 GB
+    validations:
+      required: true
+  - type: input
+    id: nic
+    attributes:
+      label: Ethernet card
+      description: The card you assigned to netVM, or would assign.
+      placeholder: Realtek RTL8125
+    validations:
+      required: true
+  - type: textarea
+    id: preflight
+    attributes:
+      label: Preflight report
+      description: Paste the report, or drop the file here. It contains the hostname and the MAC addresses of the machine; remove them if you do not want them public.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: What did not work, or what you had to change in the firmware setup.

@@ -44,6 +44,7 @@ templates, kernels, or forwarding layers. See [ADR-001](docs/adr/ADR-001.md).
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System architecture: host, guests, kernels, storage/template model, communication, GUI, networking, desktop layer |
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | Threat model, trust boundaries, controls per component, known gaps |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability, and which versions get fixes |
 | [docs/HOST-CONFIG.md](docs/HOST-CONFIG.md) | Host configuration KatMate depends on that lives outside git — an input to the installer |
 | [docs/INSTALL.md](docs/INSTALL.md) | Requirements, installer walkthrough, disk layout, tested hardware, caveats |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Index of the Architecture Decision Records (Accepted / Proposed); one file per ADR in [docs/adr/](docs/adr/) |
@@ -80,7 +81,13 @@ Katmate OS is licensed under the GNU General Public License, version 3 only
 [ADR-031](docs/adr/ADR-031.md). Third-party work the project derives
 from is credited in [CREDITS.md](CREDITS.md).
 
-## Contributing
+## Feedback and contributing
 
-Contributions and pull requests are not accepted yet. The project will open
-to others as it grows.
+Code contributions and pull requests are not accepted yet. The project will
+open to others as it grows.
+
+Feedback is welcome now:
+
+- **Bugs and hardware reports:** [Issues](https://github.com/KatMate/katmate-os/issues/new/choose)
+- **Questions and ideas:** [Discussions](https://github.com/KatMate/katmate-os/discussions)
+- **Vulnerabilities:** privately, see [SECURITY.md](SECURITY.md)

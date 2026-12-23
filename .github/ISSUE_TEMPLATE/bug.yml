@@ -1,0 +1,79 @@
+name: Bug report
+description: Something in KatMate OS does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing KatMate OS.
+
+        **A vulnerability does not belong here.** Report it privately, as described in [SECURITY.md](https://github.com/KatMate/katmate-os/blob/main/SECURITY.md).
+
+        Please describe the problem but do not attach patches: code contributions are not accepted yet.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you start
+      options:
+        - label: This is not a security vulnerability.
+          required: true
+        - label: It is not in the [known limitations](https://github.com/KatMate/katmate-os/blob/main/README.md).
+          required: true
+        - label: I removed passwords, keys and other private data from the text below.
+          required: true
+  - type: input
+    id: release
+    attributes:
+      label: Release
+      description: The tag in the name of the ISO or the release archive, or a commit if you built it yourself.
+      placeholder: v0.2.0-beta
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - Install medium or installer
+        - Boot and login
+        - netVM and networking
+        - An AppVM or an application in it
+        - Desktop, launcher or windows
+        - katmate-vm (creating, deleting, listing VMs)
+        - Documentation
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: machine
+    attributes:
+      label: Machine
+      description: Model, CPU, RAM, and the Ethernet card assigned to netVM.
+      placeholder: MINISFORUM UM870, Ryzen 7 8745H, 32 GB, Realtek RTL8125
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: |
+        On an installed system, the output of these commands in the host's terminal helps most:
+        `sudo katmate-vm status` and `sudo journalctl -b -p warning --no-pager`.
+        The host has no network. The clipboard is shared, so you can copy from the host's terminal and paste into the browser in the web AppVM.
+      render: text
