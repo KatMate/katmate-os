@@ -4,7 +4,7 @@ A security- and privacy-oriented desktop operating system built on compartmental
 Application workloads run in isolated QEMU/KVM MicroVMs; the host remains a minimal,
 auditable trusted computing base.
 
-**Status:** beta · prerelease [`v0.2.0-beta`](https://github.com/KatMate/katmate-os/releases/tag/v0.2.0-beta) (milestone **v0.2**) · single developer · not ready for production use
+**Status:** beta · [prereleases](https://github.com/KatMate/katmate-os/releases) (milestone **v0.2**) · single developer · not ready for production use
 
 ## Why
 

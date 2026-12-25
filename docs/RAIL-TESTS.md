@@ -4,6 +4,75 @@ Test records for Windows application windows via RDP RemoteApp (RAIL,
 MS-RDPERP). The plan these tests serve is `ROADMAP.md` § *Windows application
 windows via RDP RemoteApp*. Newest first.
 
+## RAIL test w3e — the gateway on `vm_win_w3`'s link (2026-12-05 to 12-25)
+
+**Context:** Phase B of [ADR-044](adr/ADR-044.md)'s spike, by hand, no
+repository change. What it means for ADR-044: its revision note of 2026-12-25.
+
+**Environment:** host kernel `7.3.7-hardened1-1`, systemd 262.2, QEMU 11.1.4.
+WinVM: w3d's E3 shape (root, transient unit, `-no-reboot`, `UMask=0007`), from
+the second boot on with `ICH9-LPC.disable_s3=1` and `disable_s4=1`. Gateway:
+w2's layer and FreeRDP 3.32.2 (SDL3), a fresh delta, a 1 GiB home LV, CID 30,
+as `host`. Link: a dgram pair in `/run/katmate-dev/w3/link-w3`, `10.200.0.1`
+(Windows) and `10.200.0.2`.
+
+| Boot | Start (CET) | End | Windows' record |
+|---|---|---|---|
+| 1 | 12-11 19:05:49 | asleep (S3) from about 19:21, hard stop 19:39 | next boot: 41, 6008 |
+| 2 | 12-11 19:43:44 | by itself after 12.7 s | 1074 `TrustedInstaller.exe`, restart |
+| 3 | 12-11 19:55:38 | by itself after 60 min | 1074 `wlms.exe`, shutdown |
+| 4 | 12-22 12:32:04 | by itself after 60 min | 1074 `wlms.exe`, shutdown |
+| 5 | 12-22 13:42:54 | by itself after 60 min | 1074 `wlms.exe`, shutdown |
+| A | 12-25 10:37:25 | `shutdown /s /t 0` as `rail`, Word unsaved | 1074, Winsrv 10001, 6006 |
+| B | 12-25 11:07:38 | SIGTERM, Word unsaved | next boot: 41, 6008 |
+| C | 12-25 11:30:57 | `shutdown /r /t 0` as `rail`, Word unsaved | 1074, Winsrv 10001, 6006 |
+| D | 12-25 11:41:38 | `shutdown /s /t 0` as `rail`, no document | 1074, 6006 |
+
+Every unit ended `Result=success`, exit status 0.
+
+**Measured**
+- Boot to TCP 3389, from the unit's start: 7.28, 7.90, 10.02 (boots 1–3),
+  7.26 (5), 7.28, 7.26, 8.26 s (A–C). Boot 4's value is lost.
+- Certificate: one wrong digit in the pin ends in
+  `ERRCONNECT_TLS_CONNECT_FAILED` with no password prompt; the right pin logs
+  nothing about the certificate and stores nothing.
+- Word, password to window. First launch of a boot: 6–7 s (3), 5 s (A), about
+  5 s (B) by stopwatch; 4.34 s (B) and 4.46 s (C) by FreeRDP's log. Later
+  launches: under 1 s by stopwatch, 1.13–1.47 s by log. w2's ≤ 1 s was taken
+  hours after its boots.
+- CPU over 60 s, of one host CPU: WinVM 6.3 % idle and 16.8 % during the
+  scroll, gateway 0.1 % and 33.0 % (w2: 7.1, 17.7, 0.1, 34.1).
+- Allow-list: Notepad as `rail` is refused, `execResult=0x0003`, no window.
+- Stop with an unsaved document (A, C): a black full screen for a moment;
+  Windows logged `rail` off 3.3 and 3.5 s after the request, and QEMU ended
+  after 12.3 and 7.8 s. No document open (D): 10.1 s.
+- After the hard stop (B): no disk check, both volumes clean; Word offered its
+  AutoRecover copy of 2 min before the stop, without the line typed after it.
+- FreeRDP ended by itself every time, exit code 131: with error info 0x1 when
+  Windows ends in order, by a TCP time-out 4.0 s after the hard stop. A logoff
+  gives exit code 2.
+- Slot side (D): TCP 3389 on `169.254.64.112` gave no answer in 5 s; the
+  address resolved to Windows' slot MAC.
+- Secure Boot *On*, the TPM present, ready and owned; no swtpm kill.
+
+**w2's overnight restart, explained.** `vm_win_w1`'s logs, read offline:
+`MoUsoCoreWorker.exe` restarted Windows for KB5127648 (1074 stamped 22:11:03Z,
+two hours slow), then `TrustedInstaller.exe` 36 s after the next start.
+
+**Pitfalls found**
+- FreeRDP prints *"The host key … has changed"* and *"no CN found in
+  certificate"* for a first contact with a wrong pin; neither is true.
+- *Windows PowerShell (x86)* sees another view of `HKLM:\SOFTWARE`; the
+  allow-list is read and written from the 64-bit one.
+- A `tee` line repeated from the shell history overwrites the earlier log:
+  a new file name per line.
+- `New-Item -Force` on an existing registry key empties it.
+- The evaluation edition without an uplink ends every boot after 60 min.
+
+**Not run:** answering the save question; SIGTERM after an unanswered
+shutdown; WG2 and WG7; other ports from the slot side; an install with S3/S4
+off; anything on QEMU 11.2.
+
 ## RAIL test w3b–w3d — the install path on MINIS (2026-12-04/05)
 
 **Context:** Three spikes for [ADR-044](adr/ADR-044.md)'s open items, by
@@ -189,8 +258,8 @@ checked) in a throwaway trixie chroot, SDL3 3.2.10 from trixie, binary
   find matching render driver"*. `ldd` does not show them.
 - TOFU on a new host prints *"has changed … Host key verification failed"*
   while it stores the certificate (FreeRDP 3.32.2 text swap).
-- Windows rebooted itself overnight and ended the RAIL session; cause open
-  ([OPEN-PROBLEMS](OPEN-PROBLEMS.md) #59).
+- Windows rebooted itself overnight and ended the RAIL session; cause found
+  in w3e (Windows Update; § w3e).
 
 **Launch** (in the gateway's `foot`; w2's M7 line, logging options included,
 without its `| tee`; `~/w2.rdp` holds the two `networkautodetect` and

@@ -565,3 +565,30 @@ that found nothing** — make the condition true on purpose and see it noticed.
   it with `--set-json` (`{"name": "BootNext", "guid":
   "8be4df61-93ca-11d2-aa0d-00e098032b8c", "attr": 7, "data": "0000"}`).
   (w3b, 2026-12-04)
+- **A directory's default ACL does not survive the umask of the process that
+  binds a socket in it:** under umask `0022` a named entry on the new AF_UNIX
+  socket is masked to `r-x`, and that user's `sendto` fails with `EACCES`,
+  while the other direction works. Set `UMask=0007` on the unit that binds, and
+  read `#effective:` on the socket itself, not on the directory. (w3e,
+  2026-12-05, MINIS)
+- **The host cannot tell why a `-no-reboot` guest ended:** a restart, a
+  shutdown and a SIGTERM all give QEMU exit 0 and `Result=success`. Only
+  *"terminating on signal 15"* in QEMU's journal marks the SIGTERM. (w3e,
+  2026-12-25, MINIS)
+- **q35 offers S3 and S4 unless told not to** (`-global
+  ICH9-LPC.disable_s3=1 -global ICH9-LPC.disable_s4=1`), and an idle Windows
+  uses them. A guest asleep with no monitor cannot be woken, and its unit
+  stays `active`; the sign is a CPU tick count that stops. (w3e, 2026-12-11,
+  MINIS)
+- **A hard stop can make the next Windows boot restart itself:** servicing put
+  off to the skipped shutdown runs then, and under `-no-reboot` QEMU ends
+  within seconds. Start it again before looking for a fault. (w3e, 2026-12-11,
+  MINIS)
+- **Windows' event 6008 does not give the time of a hard stop:** both times it
+  named one 3 s after that boot's start. Take the time from the host. (w3e,
+  2026-12-25, MINIS)
+- **A stopped Windows guest's event logs need no boot:** a read-only loop at
+  the NTFS partition, `ntfscat` on `/Windows/System32/winevt/Logs/*.evtx`, and
+  python-evtx. Check the guest's clock first (Kernel-General 1): `vm_win_w1`'s
+  was two hours slow, and a window read by true time missed everything. (w3e,
+  2026-12-22)

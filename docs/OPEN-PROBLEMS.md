@@ -293,24 +293,17 @@ repository.
    **Open:** whether to reject before the body again (R145; ADR-039's note of
    2026-10-03). Line numbers are stale since `2a9e638`.
 
-59. **Why the Windows guest rebooted itself overnight in w2 is not known.**
-   Windows ended the RAIL session at 00:11:07 (report time, zone not
-   stated), *"initiated by an administrative tool on the server"*, and
-   rebooted at 00:12:49Z (2026-10-15);
-   the host saw nothing (no `-no-reboot`). Hypotheses, neither observed:
-   Windows Update's automatic restart; RTC skew for the System events that
-   are missing. The prepared event read `ev2.ps1` (outside the repository)
-   was not run and is UNVERIFIED. **Open:** run it read-only at the next
-   Windows boot. Product items 9–13 of [ADR-041](adr/ADR-041.md) depend on
-   the answer. Source: `w2-report.md` S3.33, S3.36, S3.39.
-
 60. **katmate-init cannot express a link-only address.** `km.ip`, `km.gw`
    and `km.dns` are all three or none (`init/katmate-init.c:13–15`, `:346`)
    and always install an on-link default route via `km.gw` and a resolver.
    On a link whose peer is not a router (the RDP gateway's 1:1 link to its
    Windows guest, [ADR-041](adr/ADR-041.md)) the default route and
-   `resolv.conf` point at the peer. Accepted for the w2 spike. **Open:** an
-   address-only form. Source: `w2-report.md` H1 D5.
+   `resolv.conf` point at the peer. Accepted for the w2 spike. **The same
+   gateway needs a form without `/home`:** `/dev/vdb` is mandatory, and
+   without it katmate-init halts PID 1 (*"FATAL: /home: No such file or
+   directory"*, w3e, 2026-12-05), against [ADR-044](adr/ADR-044.md) decision
+   4's *"with no home LV"*. **Open:** an address-only form and a home-less
+   one. Source: `w2-report.md` H1 D5, `w3e-report.md` G0.
 
 61. **A failed deactivation after a layer build is silent.**
    `build/lib.sh:70–74` `lv_deactivate` runs `lvchange -an … 2>/dev/null ||
@@ -333,21 +326,21 @@ repository.
    check's logic ran only in a fixture (rp1). Closes when the Cubi's next
    install runs it (B1) ([ADR-041](adr/ADR-041.md) item 3).
 
-66. **Install media and release runs are refused from about 2026-11-01 until
-   `archlinux-keyring` extends two packager keys.** With the keyring of
-   October 2026 the earliest expiry among the keys that sign the offline
-   repository is 2026-12-31 (`A85E811EB4CA2E08`, `539DFD48135182EF`).
-   `build/iso.sh` refuses to build a medium with fewer than 60 days left
+66. **Install media and release runs depend on Arch's packager keys, and a
+   key near its expiry stops them.** `build/iso.sh` refuses to build a medium
+   whose earliest signing-key expiry is under 60 days away
    ([ADR-042](adr/ADR-042.md) Decision 5), and `tools/make-release.sh`
    refuses to release one (`ISO_MIN_DAYS=60`, counted to 00:00 UTC of
-   `ISO_VALID_UNTIL`). The `v0.2.0-beta` run met the window: its medium was
-   built 2026-10-23 and released 2026-10-24 (68 and 67 days left). The next
-   release run needs a keyring in which those keys reach past its date plus
-   60 days. **Read 2026-12-04:** `core` still ships `archlinux-keyring
-   20260909`; `539DFD48135182EF` and its subkey `A85E811EB4CA2E08` still
-   expire 2026-12-31. The upstream commits extending juergen's (2026-11-23),
-   alerque's and andrewSC's keys are not yet in a tag (latest `20260909`), and
-   the next release run waits for it. A constraint on the release date, not a defect. The 60 is
+   `ISO_VALID_UNTIL`). `v0.2.0-beta` met the window (built 2026-10-23), and
+   its medium installs only until 2026-12-31. From about 2026-11-01 the next
+   run waited for a newer `archlinux-keyring`. **Clear since `20261204-1`**
+   (in `core`; it extends `539DFD48135182EF` to 2028-12-31 and
+   `A85E811EB4CA2E08`, another packager's subkey, to 2027-12-31). **Computed
+   2026-12-25** from the published databases, the signatures of the
+   medium's closure (571 packages, resolved outside pacman) and that
+   keyring: the earliest expiry is **2027-04-02** (`F05E8C12131AEB5E`, six packages), so a medium can be built
+   until about 2027-02-01. `iso.sh` computes it again on every build. A
+   constraint on the release date, not a defect. The 60 is
    duplicated in the two scripts by operator ruling (2026-10-23); it moves to
    `build/lib.sh` with the next change to `build/iso.sh`. Source:
    `iso1-report.md` H3.7, `rel1-report.md` §5, `rel2-report.md`.
@@ -444,3 +437,17 @@ repository.
     ip 000055ee3a5ddff8 … error 6 in crashhelper[…]"*); the start, RUN and
     the page load were not affected. Not investigated: which package ships it, whether it
     recurs, and whether other AppVMs show it. (rp2 P3, 2026-12-05, MINIS)
+
+83. **On systemd 263 a host with a TPM 2.0 boots `degraded`.** Four units
+    fail on MINIS since its upgrade of 2026-12-25: `systemd-tpm2-setup-early`,
+    `systemd-pcrproduct` and two `systemd-pcrlogin@` (*"NvPCR
+    'hardware' is not initialized, cannot extend it"*); 262.2 skipped the same
+    step without failing. NvPCRs are set up only by systemd in the initramfs,
+    and ours is the `udev` one ([HOST-CONFIG](HOST-CONFIG.md), mkinitcpio
+    hooks). KatMate uses none of these measurements, and the passphrase unlock
+    is not affected. Known upstream
+    ([systemd #45599](https://github.com/systemd/systemd/issues/45599),
+    [#43848](https://github.com/systemd/systemd/issues/43848)). A fresh
+    install is expected to show the same; the next Cubi install tells.
+    **Open:** mask the units, or leave them until Arch settles it.
+    (2026-12-25, MINIS)

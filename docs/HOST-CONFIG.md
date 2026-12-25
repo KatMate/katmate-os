@@ -211,8 +211,10 @@ copies with the rest of `host/usr`:
 netVM's QEMU held three `anon_inode:[io_uring]`. After the deploy and
 `systemctl restart systemd-sysctl` it read `2`. The kernel then refused to
 lower it (*"sysctl: setting key "kernel.io_uring_disabled": Invalid
-argument"*): once `2`, it holds until the next boot. MINIS's next boot is
-the first observation of the file applied at boot.
+argument"*): once `2`, it holds until the next boot. **Applied at boot, 2026-12-25:** MINIS's first
+boot with the file reads `2`, netVM's start logs *"io_uring disabled for every
+process (kernel.io_uring_disabled = 2)"*, and its QEMU (11.2.0) holds no
+`[io_uring]`.
 
 **Failure mode — loud since rp2, silent before it.** A host reading anything
 but `2` refuses to start every VM, netVM included: the unit fails at the
