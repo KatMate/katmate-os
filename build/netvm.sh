@@ -127,7 +127,7 @@ trap netvm_cleanup EXIT
 
 # --- preflight ----------------------------------------------------------------
 require_root
-command -v debootstrap >/dev/null || die "debootstrap not installed"
+require_debootstrap
 [[ -f "$NETVM_PKGS"  ]] || die "package manifest not found: $NETVM_PKGS"
 [[ -d "$NETVM_CONFD" ]] || die "config tree not found: $NETVM_CONFD"
 # The uplink's guest PCI address (build/config.sh). A malformed value would reach
@@ -179,7 +179,7 @@ MOUNTED="$NETVM_MNT"    # register with lib.sh state so umount_root works
 # udev's .link renames, nftables.service), the opposite of foundation.sh
 # --variant=minbase.
 log "debootstrap $DEBIAN_SUITE (systemd variant) into $NETVM_MNT"
-debootstrap \
+debootstrap "${DEBOOTSTRAP_VERIFY[@]}" \
   --arch="$ARCH" \
   --include=systemd,systemd-sysv,udev,ifupdown \
   "$DEBIAN_SUITE" "$NETVM_MNT" "$DEBIAN_MIRROR"

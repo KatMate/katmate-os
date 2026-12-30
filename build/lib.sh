@@ -14,6 +14,18 @@ require_root() {
   [[ $EUID -eq 0 ]] || die "Must run as root (lvm/mount/chroot). Use: sudo make <target>"
 }
 
+# debootstrap verifies the archive's signature only with a keyring and gpgv,
+# and without --force-check-gpg it goes on when they are missing (rel4). Both
+# image builds pass DEBOOTSTRAP_VERIFY, after this check.
+DEBIAN_KEYRING=/usr/share/keyrings/debian-archive-keyring.gpg
+DEBOOTSTRAP_VERIFY=(--force-check-gpg --keyring="$DEBIAN_KEYRING")
+require_debootstrap() {
+  command -v debootstrap >/dev/null || die "debootstrap not installed on the build host"
+  command -v gpgv >/dev/null || die "gpgv not installed on the build host: debootstrap verifies with it"
+  [[ -s "$DEBIAN_KEYRING" ]] \
+    || die "Debian's archive keyring is missing: $DEBIAN_KEYRING (Arch: pacman -S debian-archive-keyring)"
+}
+
 # --- state for cleanup() -----------------------------------------------------
 MOUNTED=""          # mountpoint of the image root, if mounted
 ACTIVE_LV=""        # vg/lv we activated and must deactivate on cleanup

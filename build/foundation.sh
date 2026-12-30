@@ -72,7 +72,7 @@ log "Kernel provenance: $KERNEL_PROVENANCE ($KERNEL_VMLINUZ)"
 [[ -f "$INIT_SRC" ]] || die "Missing init source: $INIT_SRC"
 [[ -d "$FOUNDATION_CONFD" ]] || die "Missing guest config tree: $FOUNDATION_CONFD"
 
-command -v debootstrap >/dev/null || die "debootstrap not installed on host"
+require_debootstrap
 
 # ---- 0. compile katmate-init (static ANSI C, no deps) -----------------------
 # Pure static C, no NSS calls (uid 1000 hardcoded), so building it on the host
@@ -104,7 +104,7 @@ MOUNTED="$MNT"               # arm cleanup's umount_root
 # packages; the RO-frozen LV is itself the effective pin. (No snapshot mirror,
 # so no Acquire::Check-Valid-Until override is needed.)
 log "debootstrap $DEBIAN_SUITE ($ARCH)"
-debootstrap --arch="$ARCH" --variant=minbase "$DEBIAN_SUITE" "$MNT"
+debootstrap "${DEBOOTSTRAP_VERIFY[@]}" --arch="$ARCH" --variant=minbase "$DEBIAN_SUITE" "$MNT"
 
 # Now the rootfs has /proc /sys /dev — mount the pseudo-filesystems for chroot.
 log "Mount pseudo-filesystems for chroot"
