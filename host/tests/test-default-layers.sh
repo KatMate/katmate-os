@@ -107,6 +107,13 @@ cat >"$T/bin/date" <<'EOF'
 #!/bin/bash
 if [[ "$*" == "+%s" ]]; then echo 1000; else exec /usr/bin/date "$@"; fi
 EOF
+# sleep: the waits between tries are recorded, not slept.
+cat >"$T/bin/sleep" <<'EOF'
+#!/bin/bash
+if [[ "$1" == *.* ]]; then exec /usr/bin/sleep "$1"; fi
+echo "$1" >>"$T/sleeps"
+if [[ -f "$T/sc/on-sleep" ]]; then . "$T/sc/on-sleep"; fi
+EOF
 # ping-client: fails while sc/ping-fails counts down above 0.
 cat >"$T/bin/ping-client" <<'EOF'
 #!/bin/bash
@@ -116,7 +123,8 @@ if (( left > 0 )); then echo $((left - 1)) >"$T/sc/ping-fails"; echo "connect: N
 echo PONG
 EOF
 # katmate-vm. sc/build.<layer>: ok (default) | fail <phase> | timeout <phase>
-# | finish | prepare | stale | refuse. sc/provision.<instance> fails that
+# | stall <phase> | finish | prepare | stale | refuse; of several lines, one
+# per build, the last one for every further build. sc/provision.<instance> fails that
 # provision; sc/menu fails every menu.
 cat >"$T/bin/katmate-vm" <<'EOF'
 #!/bin/bash
@@ -124,7 +132,9 @@ echo "$*" >>"$T/calls"
 case "$1" in
 build)
   l="$2"
-  read -r kind phase <<<"$(cat "$T/sc/build.$l" 2>/dev/null || echo ok)"
+  read -r kind phase <<<"$(head -n 1 "$T/sc/build.$l" 2>/dev/null || true)"
+  if (( $(wc -l 2>/dev/null <"$T/sc/build.$l" || echo 0) > 1 )); then sed -i 1d "$T/sc/build.$l"; fi
+  kind="${kind:-ok}"
   if [[ "$kind" == refuse ]]; then echo "[katmate-vm] FATAL: build $l: refused: stub" >&2; exit 1; fi
   seq=$(( $(cat "$T/sc/seq" 2>/dev/null || echo 0) + 1 )); echo "$seq" >"$T/sc/seq"
   id="$(printf '%032x' "$seq")"
@@ -143,6 +153,8 @@ build)
            echo "FAIL the console reports KMB-RESULT FAIL $phase 100" >"$log/result" ;;
   timeout) printf 'KMB-PHASE net 1\nKMB-PHASE %s 2\n' "$phase" >"$log/console.log"
            echo "FAIL SERVICE_RESULT=timeout, not success; the console holds 0 'KMB-RESULT OK' lines, not exactly 1" >"$log/result" ;;
+  stall)   printf 'KMB-PHASE net-wait 1\nKMB-PHASE %s 2\n' "$phase" >"$log/console.log"
+           echo "FAIL stopped by katmate-builder-watch: no progress for 300 s in $phase; the console holds 0 'KMB-RESULT OK' lines, not exactly 1" >"$log/result" ;;
   finish)  printf 'KMB-PHASE finished 3\nKMB-RESULT OK\n' >"$log/console.log"
            echo "FAIL the data disk's manifest member hashes to x" >"$log/result" ;;
   prepare|stale) : >"$log/console.log"; echo "FAIL refused at preparation: stub" >"$log/result" ;;
@@ -163,7 +175,7 @@ chmod +x "$T/bin/"*
 # reset: no layer built, no instance provisioned, netVM ready, three T3
 # layers, the installer's six T1 files.
 reset() {
-  rm -rf "$T/run/katmate/default-layers" "$T/run/katmate/builder" "$T/log/builder" "$T/sc" "$T/calls" "$T/ping.log"
+  rm -rf "$T/run/katmate/default-layers" "$T/run/katmate/builder" "$T/log/builder" "$T/sc" "$T/calls" "$T/ping.log" "$T/sleeps"
   rm -f "$T"/var/lib/katmate/app-*.meta "$T"/var/lib/katmate/instances/* "$T"/usr/lib/katmate/layer/*
   mkdir -p "$T/sc" "$T/log/builder"
   : >"$T/sc/lvs"
@@ -172,6 +184,7 @@ reset() {
 }
 meta() { for l in "$@"; do printf 'KATMATE_META_VERSION=1\n' >"$T/var/lib/katmate/app-$l.meta"; done; }
 calls() { if [[ -f "$T/calls" ]]; then paste -sd '|' "$T/calls"; fi; }
+sleeps() { if [[ -f "$T/sleeps" ]]; then paste -sd ' ' "$T/sleeps"; fi; }
 st() { sed -n "s/^$1=//p" "$T/run/katmate/default-layers/status"; }
 run() { "$H"; }
 
@@ -236,29 +249,71 @@ fi
 same "one of two: the delta is left as it was, no home made" "0|0" \
   "$(stat -c %s "$T/var/lib/katmate/instances/app_sandbox.qcow2")|$(grep -c app_sandbox "$T/sc/lvs" || true)"
 
-# --- 5. the stop rule ---------------------------------------------------------------------
+# --- 5. network failures wait, other failures go on --------------------------------------
+P_WEB="provision app_personal|provision app_sandbox|provision app_web|menu"
+P_ALL="build web|$P_WEB|build office|provision app_work|menu|build vault|provision app_vault|menu"
 reset
-echo "fail apt-update" >"$T/sc/build.office"
-expect_fail "stop: office fails in apt-update, exit 1" 1 "" run
-same "stop: vault not tried" "build web|provision app_personal|provision app_sandbox|provision app_web|menu|build office" "$(calls)"
-same "stop: the layers' states" "built 0 s|failed in apt-update|not-tried" "$(st LAYER_web)|$(st LAYER_office)|$(st LAYER_vault)"
-same "stop: the event" "office: build failed in apt-update; stopped, office, vault tried again at the next boot" "$(st EVENT)"
-same "stop: STATE failed, critical, FAILED" "failed|critical|office:apt-update" "$(st STATE)|$(st URGENCY)|$(st FAILED)"
-same "stop: the summary" "default layers: web built in 0 s, office failed in apt-update, vault not tried; 3 AppVMs ready; office, vault tried again at the next boot" "$(st SUMMARY)"
+printf 'fail net-wait\nfail net-wait\nfail net-wait\nfail net-wait\nfail net-wait\nfail net-wait\nok\n' >"$T/sc/build.web"
+out="$(run 2>&1)" && rc=0 || rc=$?
+same "net-wait: built once the network is there, exit 0" "0|done" "$rc|$(st STATE)"
+same "net-wait: the same layer again, more often than NET_TRIES, then the others" \
+  "build web|build web|build web|build web|build web|build web|$P_ALL" "$(calls)"
+same "net-wait: the waits double up to 5 min" "30 60 120 240 300 300" "$(sleeps)"
+same "net-wait: one event for the waiting, then one per layer (SEQ 5)" 5 "$(st SEQ)"
+same "net-wait: the event says what to check" 1 \
+  "$(grep -cxF "[katmate-default-layers] no connection to Debian's servers yet: web is built as soon as there is one, without a reboot. Is the network cable in?" <<<"$out" || true)"
+
+# The status while it waits, copied by the sleep stub.
+reset
+printf 'fail net-wait\nok\n' >"$T/sc/build.web"
+echo 'cp "$T/run/katmate/default-layers/status" "$T/waiting"' >"$T/sc/on-sleep"
+run >/dev/null 2>&1 || true
+same "net-wait: the status while waiting" \
+  "STATE=waiting|SUMMARY=default layers: web waiting for the network, office waiting, vault waiting; 0 AppVMs ready|LAYER_web=waiting for the network" \
+  "$(grep -E '^(STATE|SUMMARY|LAYER_web)=' "$T/waiting" | paste -sd '|')"
+
+# netVM restarted during a wait (a new uplink): no try before it answers.
+reset
+printf 'fail net-wait\nok\n' >"$T/sc/build.web"
+echo 'if [[ ! -f "$T/sc/once" ]]; then : >"$T/sc/once"; echo inactive >"$T/sc/netvm-state"; else echo active >"$T/sc/netvm-state"; fi' >"$T/sc/on-sleep"
+expect_ok "net-wait: netVM restarted meanwhile" "netVM not ready: katmate-sys-driver@netvm.service is inactive" run
+same "net-wait: netVM waited for, then every layer built" "30 30|build web|$P_ALL" "$(sleeps)|$(calls)"
 
 reset
-echo "timeout apt-update" >"$T/sc/build.web"
-expect_fail "stop: a timeout in apt-update stops too" 1 "" run
-same "stop: timeout, nothing else tried" "build web" "$(calls)"
-same "stop: timeout named" "failed in apt-update (timeout)" "$(st LAYER_web)"
+printf 'fail apt-download\nstall apt-download\nok\n' >"$T/sc/build.web"
+out="$(run 2>&1)" && rc=0 || rc=$?
+same "download: the third try builds it, exit 0" "0|30 60|build web|build web|$P_ALL" "$rc|$(sleeps)|$(calls)"
+same "download: a stop by the host's watch is named" 1 "$(grep -c 'failed in apt-download (stalled)$' <<<"$out" || true)"
+
+reset
+echo "fail apt-download" >"$T/sc/build.web"
+expect_fail "download: three tries, then the next layer; exit 1" 1 "web: the download broke off; it is tried again, without a reboot" run
+same "download: the others are built" \
+  "build web|build web|build web|build office|provision app_work|menu|build vault|provision app_vault|menu" "$(calls)"
+same "download: FAILED and the summary" \
+  "web:apt-download|default layers: web failed in apt-download, office built in 0 s, vault built in 0 s; 2 AppVMs ready; web tried again at the next boot" \
+  "$(st FAILED)|$(st SUMMARY)"
+
+reset
+printf 'timeout apt-update\nok\n' >"$T/sc/build.web"
+expect_ok "download: a timeout in apt-update is tried again too" "failed in apt-update (timeout)" run
+
+# A meta that appears during a wait: ADR-032's write set covers only layers
+# built in this run.
+reset
+printf 'fail net-wait\n' >"$T/sc/build.web"
+echo 'printf "KATMATE_META_VERSION=1\n" >"$T/var/lib/katmate/app-web.meta"' >"$T/sc/on-sleep"
+expect_ok "elsewhere: a layer built by hand during a wait, exit 0" "web: built outside this run, so its AppVMs are not provisioned here" run
+same "elsewhere: not built again, its instances not touched" "build web|build office|provision app_work|menu|build vault|provision app_vault|menu" "$(calls)"
+same "elsewhere: in the status" "done|built outside this run" "$(st STATE)|$(st LAYER_web)"
 
 reset
 echo "fail apt-install" >"$T/sc/build.office"
 out="$(run 2>&1)" && rc=0 || rc=$?
-same "no stop: office fails in apt-install, exit 1" 1 "$rc"
-same "no stop: vault still built" "build web|provision app_personal|provision app_sandbox|provision app_web|menu|build office|build vault|provision app_vault|menu" "$(calls)"
-same "no stop: office's event in the journal" 1 "$(grep -cxF '[katmate-default-layers] office: build failed in apt-install; tried again at the next boot' <<<"$out" || true)"
-same "no stop: STATE failed, FAILED office only" "failed|office:apt-install" "$(st STATE)|$(st FAILED)"
+same "other phase: office fails in apt-install, exit 1, no wait" "1|" "$rc|$(sleeps)"
+same "other phase: vault still built" "build web|$P_WEB|build office|build vault|provision app_vault|menu" "$(calls)"
+same "other phase: office's event in the journal" 1 "$(grep -cxF '[katmate-default-layers] office: build failed in apt-install; tried again at the next boot' <<<"$out" || true)"
+same "other phase: STATE failed, FAILED office only" "failed|office:apt-install" "$(st STATE)|$(st FAILED)"
 
 # --- 6. how the phase is read ---------------------------------------------------------------
 for c in "finish:finish" "prepare:prepare" "stale:prepare" "refuse:check" "timeout mount:mount (timeout)" "fail x;y:unknown"; do
@@ -269,11 +324,11 @@ for c in "finish:finish" "prepare:prepare" "stale:prepare" "refuse:check" "timeo
 done
 # A refusal before the unit started never reads an earlier run's record.
 reset
-echo "fail apt-update" >"$T/sc/build.web"
+echo "fail apt-install" >"$T/sc/build.web"
 run >/dev/null 2>&1 || true
 echo refuse >"$T/sc/build.web"
 run >/dev/null 2>&1 || true
-same "phase: a refusal after a failed run is check, not the old apt-update" "failed in check" "$(st LAYER_web)"
+same "phase: a refusal after a failed run is check, not the old phase" "failed in check" "$(st LAYER_web)"
 
 # --- 7. provision and menu failures ----------------------------------------------------------
 reset

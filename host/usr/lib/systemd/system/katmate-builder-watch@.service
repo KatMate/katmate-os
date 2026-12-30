@@ -1,0 +1,18 @@
+# katmate-builder-watch@<layer>.service — ends a build whose download stands
+# still (ADR-043, note of 2026-12-30)
+#
+# T3 (ADR-030 §2). Pulled in by katmate-builder@<layer> and bound to it: it
+# starts after that unit's QEMU and stops with it. Never enabled.
+
+[Unit]
+Description=KatMate layer builder watch: %i
+BindsTo=katmate-builder@%i.service
+After=katmate-builder@%i.service
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/katmate/katmate-builder-watch %i
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+Restart=no

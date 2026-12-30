@@ -18,6 +18,11 @@
 - **One PCI Ethernet card for netVM.** It is passed through to netVM and the
   host keeps no network of its own after installation. A wireless card cannot
   be assigned in this release.
+- **A wired network with DHCP and a way out to the Internet** on that card.
+  netVM asks for its address by DHCP, and the first boot downloads the app
+  layers from Debian's mirror (about 380 MB for the three). A network without
+  DHCP needs a static uplink (*A static uplink*, below). A network with a
+  login page (a captive portal) does not work for the first boot.
 - The **KatMate install medium** of the release's tag on a USB stick
   (*The install medium*, below). It installs offline. The fallback is the
   stock Arch Linux live ISO, which needs a network for pacstrap
@@ -396,14 +401,37 @@ builds `web`, `office` and `vault`, once netVM is up and has a network:
 - The login is not delayed: the desktop comes up while the layers build.
 - Once every layer has a meta, the unit does nothing at boot.
 
-**An install without a network has no AppVMs** until netVM has one. Each
-boot tries again; with no network the run stops at the first layer's
-`apt-update` step, and the remaining layers wait for the next boot. Plug in
-the cable (or fix the uplink) and reboot.
+**An install without a network has no AppVMs** until netVM has one. The run
+waits: a build starts downloading only after it has fetched a Debian release
+file from the mirror, and without one it tries again, at most five minutes
+apart, for as long as the machine is on. Plug in the cable, or fix the
+uplink; no reboot is needed for a cable. The status then says *waiting for
+the network*. A download that keeps breaking off is given up after three
+builds: the layer is left for the next boot and the next layer is built.
 
+An AppVM that has only one of its home LV and delta is left as it is and
 reported as a critical notification. Repair a home without a delta with
 `sudo katmate-vm renew <name>` ([ADR-045](adr/ADR-045.md)); a delta without a home is not repaired.
 ([open problem #71](OPEN-PROBLEMS.md)).
+
+### A static uplink
+
+Without this file netVM uses DHCP. For a network without DHCP, create the
+directory `/etc/katmate/vm/netvm.d` (`root:root`, mode 0755) and in it the
+file `uplink` (`root:root`, mode 0644) with exactly these three keys, here
+with example values:
+
+```
+address = "192.0.2.10/24"
+gateway = "192.0.2.1"
+nameservers = "192.0.2.1,192.0.2.2"
+```
+
+`address` carries its prefix length (8 to 30); `nameservers` is one to three
+addresses, separated by commas without spaces. netVM reads the file when it
+starts, so reboot after writing or changing it. It must be a regular file and
+the only one in the directory; netVM does not start with a malformed one, and
+the reason is in `journalctl -b -u katmate-sys-driver@netvm`.
 
 ## Resulting disk layout
 

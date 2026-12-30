@@ -330,6 +330,13 @@ fail_case "killed QEMU" signal killed TERM "$ok_console" "EXIT_CODE=killed"
 fail_case "no devtmpfs before init" success exited 0 'Run /usr/bin/bash as init process\nKMB-RESULT OK\n' "devtmpfs was not seen mounted before bash ran as init"
 fail_case "an empty console" success exited 0 '' "holds 0 'KMB-RESULT OK' lines"
 
+# A stop by katmate-builder-watch: QEMU exits 0 on it, and its reason comes first.
+reset
+prep cu6a >/dev/null 2>&1
+printf 'no progress for 300 s in apt-download\n' >"$STATE/stalled"
+console 'KMB-PHASE apt-download 1\r\n' >"$T/console.in"
+expect_fail "finish: a build the watch stopped" 1 "result: FAIL stopped by katmate-builder-watch: no progress for 300 s in apt-download; the console holds 0" finish success exited 0
+
 # A data disk whose manifest member no longer hashes to the prepared value.
 reset
 prep cu6a >/dev/null 2>&1

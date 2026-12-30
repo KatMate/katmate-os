@@ -485,7 +485,25 @@ that found nothing** — make the condition true on purpose and see it noticed.
   download`), so its exit status is not a network test. An empty
   `*_Packages` set under `/var/lib/apt/lists/` is: the foundation ships its
   lists empty, and `guest.sh` fails `apt-update` without one. (cu7,
-  2026-11-29, MINIS, uplink cable out)
+  2026-11-29, MINIS, uplink cable out) With
+  `-o APT::Update::Error-Mode=any` it fails on any source it cannot fetch;
+  `guest.sh` sets it since rel4 and keeps the `*_Packages` check.
+- **A flood on a microvm's serial console starves the CPU that serves it.**
+  The interrupt of `ttyS0` is served by CPU 0. While a process on another CPU
+  keeps the UART's FIFO full, the handler does not return (387 interrupts in
+  36.7 s; the driver loops while the UART has work): CPU 0's timers and
+  softirqs stand still until the flood ends, and the guest then prints
+  `clocksource: Long readout interval, skipping watchdog check` with the
+  length of the gap. A writer on CPU 0 itself does no such harm, so the same
+  flood can also pass unnoticed. Any bound inside the guest (`timeout`,
+  `sleep`, apt's own) can hang with it; a bound that must hold sits on the
+  host. Nothing that redraws a progress line belongs on such a console.
+  (rel4, 2026-12-30: 36.7 s on MINIS with a loop of `printf` alone; 1227 s on
+  the Cubi, apt's progress during a stalled download)
+- **apt spins while its queue is full and a failed item waits for its retry**
+  (Debian #1111554, apt 3.0.4), redrawing its progress each turn. Run apt
+  with `Acquire::Retries=0` where its output reaches a serial console, and
+  retry around it. (rel4, 2026-12-30, the Cubi)
 - **A `PathModified=` unit does not fire at activation for a file that
   already exists** (`systemd.path(5)`), so the state at login needs its own
   start (sway's line for `katmate-default-layers-notify.service`). It does

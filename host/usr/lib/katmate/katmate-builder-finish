@@ -15,7 +15,8 @@
 # slot, link and snapshot alone.
 #
 # Success is all of (ruling D3, and cu1 ruling 1 for the devtmpfs order):
-# preparation completed; SERVICE_RESULT=success; QEMU exited with status 0;
+# preparation completed; not stopped by katmate-builder-watch (its reason is in
+# the state directory's `stalled`); SERVICE_RESULT=success; QEMU exited with status 0;
 # exactly one "KMB-RESULT OK" and no "KMB-RESULT FAIL" on its console;
 # "devtmpfs: mounted" before "Run /usr/bin/bash as init process"; and the
 # data disk's manifest member hashing to the prepared MANIFEST_SHA256. Then the
@@ -115,6 +116,7 @@ if [[ "$PREP_DONE" != 1 ]]; then
     [[ -n "$why" ]] || why="no reason recorded; see the journal of the unit"
     fail "refused at preparation: $why"
 else
+    [[ ! -f "$STATE/stalled" ]] || fail "stopped by katmate-builder-watch: $(head -n1 "$STATE/stalled")"
     [[ "${SERVICE_RESULT-}" == success ]] || fail "SERVICE_RESULT=${SERVICE_RESULT-<unset>}, not success"
     [[ "${EXIT_CODE-}" == exited && "${EXIT_STATUS-}" == 0 ]] \
         || fail "QEMU ended with EXIT_CODE=${EXIT_CODE-<unset>} EXIT_STATUS=${EXIT_STATUS-<unset>}, not exited 0"

@@ -18,6 +18,8 @@
 #   ExecStopPost=+ katmate-builder-finish — on every outcome, including a
 #       refused ExecStartPre=: the slot, the link and the snapshot of this
 #       run only, then freeze and meta on success or removal on failure.
+# Beside it runs katmate-builder-watch@<layer>, which stops this unit when a
+# download stands still (ADR-043, note of 2026-12-30).
 # The host never mounts the layer (ADR-043 §1).
 #
 # Slot 06 of netVM `netvm`, LINK_ID 206 (docs/PARAMETERS.md). The gateway and
@@ -44,6 +46,7 @@
 [Unit]
 Description=KatMate layer builder: %i
 After=local-fs.target
+Wants=katmate-builder-watch@%i.service
 
 [Service]
 Type=simple

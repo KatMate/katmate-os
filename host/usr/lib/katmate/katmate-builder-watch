@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# katmate-builder-watch — ends a layer build whose download stands still
+# (ADR-043, note of 2026-12-30)
+#
+# T4, ExecStart= of katmate-builder-watch@<layer>, as uid 0. It writes only in
+# the run's state directory, /run/katmate/builder/<layer>/.
+#
+# The builder's guest ends its own stalled downloads (layer-builder/guest.sh),
+# with its own timers. This is the bound for a guest whose timers fail: in a
+# network phase the guest prints its received bytes ("KMB-RX <n>") every 30 s,
+# and when neither the phase nor that number has changed for the phase's limit,
+# the reason goes to `stalled`, for katmate-builder-finish, and the builder
+# unit is stopped. The console is untrusted guest output: a guest can put this
+# stop off, up to the builder's RuntimeMaxSec=, and nothing else.
+#
+# Exit: 0 the builder was stopped, 1 refused, 2 usage. While the build goes on
+# it runs until systemd stops it with the builder.
+
+set -euo pipefail
+export PATH=/usr/bin LC_ALL=C
+umask 077
+
+# KM_PROG is the diagnostic prefix; it is read by katmate-lib.sh after the
+# source below, which shellcheck cannot see across an absolute path.
+# shellcheck disable=SC2034
+KM_PROG="katmate-builder-watch"
+# shellcheck source=host/usr/lib/katmate/katmate-lib.sh
+source /usr/lib/katmate/katmate-lib.sh
+
+POLL=10
+# net-wait's is above the guest's own bound for it, NET_WAIT_SECS and one
+# round of requests.
+declare -A LIMIT=([net-wait]=420 [apt-update]=300 [apt-download]=300)
+
+(( $# == 1 )) || km_usage "katmate-builder-watch <layer>"
+LAYER="$1"
+(( EUID == 0 )) || km_die "must run as uid 0: it reads the builder's journal and stops its unit"
+[[ "$LAYER" =~ $KM_LAYER_NAME_RE ]] || km_die "layer name '$LAYER' does not match $KM_LAYER_NAME_RE"
+
+UNIT="katmate-builder@$LAYER.service"
+STATE="$KM_RUN_DIR/builder/$LAYER"
+ID="$(km_meta_get "$STATE/state" INVOCATION_ID)"
+[[ "$ID" =~ ^[0-9a-f]{32}$ && "$ID" == "$(systemctl show -p InvocationID --value "$UNIT")" ]] \
+    || km_die "$STATE/state is not the record of the running $UNIT: this build is not watched"
+
+phase=""
+rx=""
+idle=0
+while sleep "$POLL"; do
+    # Polls are counted, not clock time, so a suspended host is not a stall.
+    idle=$(( idle + POLL ))
+    # Only what is new since the last poll. A journal that cannot be read ends
+    # the watch and not the build.
+    new="$(journalctl -q --no-pager -o cat --cursor-file="$STATE/watch.cursor" \
+        "_SYSTEMD_INVOCATION_ID=$ID" SYSLOG_IDENTIFIER=qemu-system-x86_64 | tr -d '\r\000')" \
+        || km_die "the console of $UNIT cannot be read from the journal: this build is not watched any more"
+    while read -r key val _; do
+        case "$key" in
+        KMB-PHASE) phase="$val"; rx=""; idle=0 ;;
+        KMB-RX)    [[ "$val" == "$rx" ]] || { rx="$val"; idle=0; } ;;
+        esac
+    done < <(grep -a -E '^KMB-(PHASE|RX) ' <<<"$new" || true)
+    [[ "$phase" =~ ^[a-z0-9-]{1,32}$ && -v LIMIT[$phase] ]] || continue
+    (( idle >= LIMIT[$phase] )) || continue
+    why="no progress for $idle s in $phase"
+    printf '%s\n' "$why" >"$STATE/stalled"
+    km_log "layer '$LAYER': $why; stopping $UNIT"
+    systemctl --no-block stop "$UNIT"
+    exit 0
+done

@@ -122,7 +122,109 @@ printf 'KMB-NET-UP %s %s/32 via %s dns %s\n' "$NIC" "$IP" "$GW" "$DNS"
 
 netc() {
   printf 'KMB-NET %s rx=%s tx=%s\n' "$1" \
-    "$(</sys/class/net/$NIC/statistics/rx_bytes)" "$(</sys/class/net/$NIC/statistics/tx_bytes)"
+    "$(rx)" "$(</sys/class/net/$NIC/statistics/tx_bytes)"
+}
+rx() { printf '%s' "$(</sys/class/net/$NIC/statistics/rx_bytes)"; }
+
+# --- downloads, bounded (ADR-043, note of 2026-12-30) --------------------------
+# apt runs without its own retries, and into a pipe. With them, one failed item
+# and a full queue make it spin (Debian #1111554), and on a terminal every turn
+# redraws the progress: a flood on the serial console that starves the CPU
+# serving it, timers and network included (the vault build of gate B1, 20 min).
+# The attempts and their bounds are here. They need this guest's timers; the
+# bound that does not is katmate-builder-watch's, on the host, from KMB-PHASE
+# and KMB-RX.
+NET_WAIT_SECS=300
+TRIES=5
+STALL_SECS=60
+STALL_BYTES=262144
+APT_NET=(-q -o Acquire::Retries=0 -o Acquire::http::Timeout=20)
+
+# inrelease_ok <file> <suite>: Debian's InRelease by its form, because a
+# captive portal answers every address with its own page. The signature is
+# apt-get update's to verify.
+inrelease_ok() {
+  [[ "$(head -n 1 "$1")" == '-----BEGIN PGP SIGNED MESSAGE-----' ]] \
+    && grep -qxF 'Origin: Debian' "$1" \
+    && grep -qxF "Codename: $2" "$1" \
+    && [[ "$(tail -n 1 "$1")" == '-----END PGP SIGNATURE-----' ]]
+}
+
+# mirror_missing: nothing when every source of the image gives its InRelease,
+# else the first that does not, and why.
+mirror_missing() {
+  local src uri suite f=/tmp/inrelease
+  for src in "${SOURCES[@]}"; do
+    read -r uri suite <<<"$src"
+    rm -f "$f"
+    if ! timeout -k 5 30 /usr/lib/apt/apt-helper "${APT_NET[@]}" \
+        download-file "$uri/dists/$suite/InRelease" "$f" >/tmp/helper.out 2>&1; then
+      printf '%s: %s' "$uri" "$(grep -a -m1 '^E: ' /tmp/helper.out || echo 'no answer in 30 s')"
+      return
+    fi
+    if ! inrelease_ok "$f" "$suite"; then
+      printf '%s: the answer is not the InRelease of %s (a captive portal?)' "$uri" "$suite"
+      return
+    fi
+  done
+}
+
+net_wait() {
+  local t0=$SECONDS why last=""
+  phase net-wait
+  while why="$(mirror_missing)"; [[ -n "$why" ]]; do
+    [[ "$why" == "$last" ]] || printf 'KMB-NET-WAIT %s\n' "$why"
+    last="$why"
+    (( SECONDS - t0 < NET_WAIT_SECS )) || die "no mirror within $NET_WAIT_SECS s: $why"
+    sleep 2
+  done
+  printf 'KMB-NET-WAIT ok after %s s\n' "$((SECONDS - t0))"
+}
+
+# bounded <cmd...>: runs it in the target, in its own process group, and ends
+# it when fewer than STALL_BYTES arrive in STALL_SECS.
+bounded() {
+  local pid reader rc=0 t=0 mark now
+  mark="$(rx)"
+  rm -f /run/kmb/out
+  mkfifo /run/kmb/out
+  grep -a --line-buffered '' </run/kmb/out &
+  reader=$!
+  setsid chroot "$T" /usr/bin/env DEBIAN_FRONTEND=noninteractive "$@" </dev/null >/run/kmb/out 2>&1 &
+  pid=$!
+  while sleep 1; kill -0 "$pid" 2>/dev/null; do
+    t=$((t + 1))
+    (( t % 30 )) || printf 'KMB-RX %s\n' "$(rx)"
+    (( t % STALL_SECS == 0 )) || continue
+    now="$(rx)"
+    if (( now - mark < STALL_BYTES )); then
+      printf 'KMB-STALL %s bytes in %s s: attempt ended\n' "$((now - mark))" "$STALL_SECS"
+      kill -TERM -- "-$pid" 2>/dev/null || true
+      sleep 5
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      break
+    fi
+    mark="$now"
+  done
+  wait "$pid" || rc=$?
+  wait "$reader" || true
+  return "$rc"
+}
+
+# fetch <phase> <cmd...>: at most TRIES attempts, each once the mirrors answer.
+# apt resumes what an ended attempt left.
+fetch() {
+  local name="$1" n rc=0
+  shift
+  for (( n = 1; n <= TRIES; n++ )); do
+    net_wait
+    phase "$name"
+    rc=0
+    bounded "$@" || rc=$?
+    printf 'KMB-TRY %s %s/%s rc=%s\n' "$name" "$n" "$TRIES" "$rc"
+    (( rc != 0 )) || return 0
+  done
+  exit "$rc"
 }
 
 # --- manifest, from the data disk; revalidated here --------------------------
@@ -161,23 +263,27 @@ mount --make-rslave "$T/dev"
 resolv_link_check "$T"
 cp /run/resolv.conf "$T/run/resolv.conf"
 
+mapfile -t SOURCES < <(sed -n -E 's/^deb (http:[^ ]+) ([^ ]+) .*/\1 \2/p' "$T/etc/apt/sources.list")
+(( ${#SOURCES[@]} > 0 )) || die "the image's sources.list has no 'deb http:' line"
+
 netc before-update
-phase apt-update
-rc=0
-chroot_run "$T" apt-get update || rc=$?
+# Error-Mode=any: without it apt-get update exits 0 when a source could not be
+# reached, the security one included.
+fetch apt-update apt-get update "${APT_NET[@]}" -o APT::Update::Error-Mode=any
 netc after-update
-printf 'KMB-APT-UPDATE rc=%s\n' "$rc"
-(( rc == 0 )) || exit "$rc"
-# apt-get update can exit 0 with no mirror reached. The foundation ships its
-# lists empty, so a Packages list here was fetched by this build; without one
-# the failure is apt-update's, the network phase katmate-default-layers stops
-# on (cu7b ruling P3).
 lists=("$T"/var/lib/apt/lists/*_Packages)
 [[ -e "${lists[0]}" ]] \
   || die "apt-get update exited 0, and no *_Packages list exists under /var/lib/apt/lists: no mirror was reached"
 printf 'KMB-APT-LISTS %s\n' "${#lists[@]}"
+
+# A package apt cannot resolve is the manifest's failure, not the network's:
+# found here, before the attempts.
+phase apt-resolve
+chroot_run "$T" apt-get install -s "${PKGS[@]}" >/dev/null
+fetch apt-download apt-get install -y --download-only "${APT_NET[@]}" "${PKGS[@]}"
+netc after-download
 phase apt-install
-chroot_run "$T" apt-get install -y "${PKGS[@]}"
+chroot_run "$T" apt-get install -y -q --no-download -o Dpkg::Use-Pty=0 "${PKGS[@]}" </dev/null 2>&1 | cat
 netc after-install
 
 phase clean

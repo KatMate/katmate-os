@@ -22,13 +22,21 @@
 # answering PING at netVM's CID, slot 06's netvm node a socket, polled every
 # 2 s for up to 60 s. Whether the mirror is reachable is the build's to find.
 #
-# A build that fails in apt-update, the network phase, stops the run and the
-# remaining layers wait for the next boot; a build that fails in any other
-# phase does not stop it. The phase is read from the build's own record
-# (phase_of).
+# No failure of one layer stops the others (ADR-043, note of 2026-12-30). The
+# phase a build failed in is read from its own record (phase_of):
+#   net-wait — no mirror answered. Nothing else could be built either, so the
+#       run waits (30 s, doubling to 5 min) and tries again, for as long as it
+#       takes and without a reboot.
+#   apt-update, apt-download — a download failed. The same wait, but at most
+#       NET_TRIES times for a layer, because every try fetches everything
+#       again; then the next layer has its turn.
+#   any other — the next layer has its turn.
+# A layer given up here is tried again at the next boot. One that got its meta
+# from somewhere else during a wait is left alone, its instances too.
 #
 # Exit: 0 nothing to do, or every step done; 1 a build, a provision or a menu
-# update failed, netVM was not ready, or the run was refused; 2 usage.
+# update failed, netVM was not ready at the start, or the run was refused;
+# 2 usage.
 
 set -euo pipefail
 export PATH=/usr/bin LC_ALL=C
@@ -47,9 +55,11 @@ PING_CLIENT=$LIB/ping-client
 LOG_ROOT=/var/log/katmate/builder
 NETVM=netvm
 SLOT=06
-NET_PHASE=apt-update
 READY_TIMEOUT=60
 READY_POLL=2
+NET_TRIES=3
+RETRY_MIN=30
+RETRY_MAX=300
 
 (( $# == 0 )) || km_usage "katmate-default-layers (no arguments; katmate-default-layers.service runs it)"
 (( EUID == 0 )) || km_die "must run as uid 0: katmate-vm builds and provisions as root"
@@ -88,7 +98,7 @@ summary() {
             built)     parts+=("$l built in ${LDETAIL[$l]}") ;;
             failed)    parts+=("$l failed ${LDETAIL[$l]}"); retry+=("$l") ;;
             not-tried) parts+=("$l not tried"); retry+=("$l") ;;
-            *)         parts+=("$l ${LSTATE[$l]}") ;;
+            *)         parts+=("$l ${LSTATE[$l]}${LDETAIL[$l]:+ ${LDETAIL[$l]}}") ;;
         esac
     done
     printf 'default layers: %s; %s AppVMs ready' "$(join ', ' "${parts[@]}")" "${#READY[@]}"
@@ -206,8 +216,9 @@ km_log "netVM ready: unit active, PING answered at CID $NETVM_CID, $SLOT_DIR/net
 # --- one layer at a time ----------------------------------------------------------
 unit_id() { systemctl show -p InvocationID --value "katmate-builder@$1.service" || true; }
 
-# phase_of <layer> <InvocationID before the build>: "<phase> <timeout|->" for
-# a failed build. The record is the build's only if the unit has a new
+# phase_of <layer> <InvocationID before the build>: "<phase>
+# <timeout|stalled|->" for a failed build; stalled when katmate-builder-watch
+# ended it. The record is the build's only if the unit has a new
 # invocation and the builder's state names it. Then, in order: the phase of
 # the console's "KMB-RESULT FAIL <phase> <rc>"; "finish" when the console says
 # "KMB-RESULT OK" (the host refused the result); the last "KMB-PHASE <phase>"
@@ -228,7 +239,10 @@ phase_of() {
         printf 'prepare -\n'
         return
     fi
-    if [[ -f "$log/result" ]] && grep -q 'SERVICE_RESULT=timeout' "$log/result"; then how=timeout; fi
+    if [[ -f "$log/result" ]]; then
+        if grep -q 'SERVICE_RESULT=timeout' "$log/result"; then how="timeout"; fi
+        if grep -q '^FAIL stopped by katmate-builder-watch' "$log/result"; then how="stalled"; fi
+    fi
     console="$log/console.log"
     if [[ -f "$console" ]]; then
         line="$(grep -a -m1 '^KMB-RESULT FAIL ' "$console" || true)"
@@ -307,9 +321,21 @@ provision() {
     fi
 }
 
-for i in "${!ORDER[@]}"; do
-    l="${ORDER[$i]}"
+QUEUE=("${ORDER[@]}")
+declare -A TRIES=()
+delay=$RETRY_MIN
+told=""
+while (( ${#QUEUE[@]} > 0 )); do
+    l="${QUEUE[0]}"
+    if [[ -e "$KM_STATE_DIR/app-$l.meta" ]]; then
+        LSTATE[$l]="built outside this run"
+        LDETAIL[$l]=""
+        QUEUE=("${QUEUE[@]:1}")
+        status building "$l: built outside this run, so its AppVMs are not provisioned here: sudo $VM provision <name>"
+        continue
+    fi
     LSTATE[$l]=building
+    LDETAIL[$l]=""
     status building
     before="$(unit_id "$l")"
     t0="$(date +%s)"
@@ -319,21 +345,49 @@ for i in "${!ORDER[@]}"; do
     if (( rc == 0 )); then
         LSTATE[$l]=built
         LDETAIL[$l]="$secs s"
+        QUEUE=("${QUEUE[@]:1}")
+        delay=$RETRY_MIN
+        told=""
         provision "$l" "$secs"
         status building "$MSG" "$MSG_URGENCY"
         continue
     fi
     read -r phase how <<<"$(phase_of "$l" "$before")"
-    LSTATE[$l]=failed
     LDETAIL[$l]="in $phase"
-    [[ "$how" != timeout ]] || LDETAIL[$l]+=" (timeout)"
-    FAILED+=("$l:$phase")
+    [[ "$how" == - ]] || LDETAIL[$l]+=" ($how)"
     km_log "layer '$l': katmate-vm build exited $rc after $secs s, failed ${LDETAIL[$l]}"
-    if [[ "$phase" == "$NET_PHASE" ]]; then
-        for r in "${ORDER[@]:i+1}"; do LSTATE[$r]=not-tried; done
-        status building "$l: build failed ${LDETAIL[$l]}; stopped, $(join ', ' "${ORDER[@]:i}") tried again at the next boot" critical
-        break
+    case "$phase" in
+    net-wait)
+        again=1
+        wait_msg="no connection to Debian's servers yet: $l is built as soon as there is one, without a reboot. Is the network cable in?" ;;
+    apt-update|apt-download)
+        TRIES[$l]=$(( ${TRIES[$l]-0} + 1 ))
+        again=$(( TRIES[$l] < NET_TRIES ))
+        wait_msg="$l: the download broke off; it is tried again, without a reboot" ;;
+    *) again=0 ;;
+    esac
+    if (( again )); then
+        LSTATE[$l]=waiting
+        LDETAIL[$l]="for the network"
+        if [[ -z "$told" ]]; then
+            told=1
+            status waiting "$wait_msg"
+        else
+            status waiting
+        fi
+        km_log "layer '$l': next try in $delay s"
+        sleep "$delay"
+        delay=$(( delay * 2 < RETRY_MAX ? delay * 2 : RETRY_MAX ))
+        # netVM may have been restarted meanwhile, for a new uplink.
+        while ! why="$(not_ready)"; do
+            km_log "netVM not ready: $why"
+            sleep "$RETRY_MIN"
+        done
+        continue
     fi
+    LSTATE[$l]=failed
+    FAILED+=("$l:$phase")
+    QUEUE=("${QUEUE[@]:1}")
     status building "$l: build failed ${LDETAIL[$l]}; tried again at the next boot" critical
 done
 

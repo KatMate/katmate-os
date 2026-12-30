@@ -270,6 +270,19 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     `/var/log/katmate/builder/` (empty, root 0700) since cu6; the test
     artefacts were removed. Recovery of a held slot 06: *Slot 06 recovery*
     below.
+  - **The builder's network phases (rel4).** `guest.sh` runs `net-wait`
+    before every attempt at the network: it passes only on a real `InRelease`
+    of each source (Debian's origin and codename, a clearsigned file), so a
+    captive portal's page does not count; apt's own signature check is
+    unchanged. Then `apt-update`, `apt-resolve` (a simulated install, so that
+    a package that does not exist is not taken for a network failure),
+    `apt-download` and `apt-install` without the network. Output goes through
+    a pipe; `KMB-RX <bytes>` reports progress every 30 s.
+    `katmate-builder-watch@<layer>.service` (T3, bound to the builder's unit)
+    runs the T4 helper `/usr/lib/katmate/katmate-builder-watch`, which reads
+    the console in the journal and stops a build that no longer moves; the
+    result is then `FAIL` with *stopped by katmate-builder-watch*. Limits:
+    [`docs/PARAMETERS.md`](PARAMETERS.md), *The default-layer unit*.
   - **Layers since cu7:** the release's layers are T3 manifests at
     `/usr/lib/katmate/layer/<layer>.toml`, built at boot by
     `katmate-default-layers.service` (each one without a meta) or by hand with
@@ -348,10 +361,9 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
   - **`/usr/lib/katmate/katmate-generate-menu`** `root:root 0755` (cu5, in
     the tree; was `installer/gen-desktop-entries`): `<t1-vm-dir> <t2-dir>
     <outdir>`, run by `katmate-vm menu` and once by the installer.
-  - **The tree's installed set is 23 files** (cu7): `host/usr`'s twenty
-    (fourteen under `lib/katmate`, `layer-builder/guest.sh` and
-    `katmate-default-layers` among them, and six units; `cp -a`,
-    `installer/install.sh`) and
+  - **The tree's installed set** is every file under `host/usr` (`cp -a`,
+    `installer/install.sh`; `git ls-files host/usr` lists them, 24 since rel4)
+    and
     `ping-client`, `katmate-alloc`, `katmate-vm` (against that build output).
   - **`/etc/sudoers.d/katmate-launch`** `root:root 0440`, `ebfb91fe…`, staged
     in the Acer's ignored `local/etc/sudoers.d/` (HOST-CONFIG § 13).
@@ -442,7 +454,9 @@ scp ~/release-v0.2.0-beta/katmate-os-v0.2.0-beta.tar.gz host@10.3.1.171:/home/ho
 4. **The foundation and the layers** (rewritten 2026-11-30 for
    [ADR-045](adr/ADR-045.md); operator's ruling). The foundation only: the
    stuck-`jbd2` test (`docs/INVARIANTS.md`), `lvchange -an` and `lvremove`
-   without `-f`, then `make foundation`. The layers and the instance deltas
+   without `-f`, then `make foundation`. It and `build/netvm.sh` need the
+   host's `debian-archive-keyring` and stop without it; the log must show
+   *"Valid Release signature"*. The layers and the instance deltas
    stay, and no layer is built on the host: since cu7 the release set is the
    foundation and netVM only (`IMAGES=(foundation netvm)`, no layer metas,
    no gate mode). The layers are thin snapshots, so removing the foundation
