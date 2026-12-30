@@ -31,8 +31,9 @@ Full list: [docs/OPEN-PROBLEMS.md](docs/OPEN-PROBLEMS.md).
 - #17 netVM VMM privilege · #18 global vsock CID space · #21 every stop is a
   hard termination · #31 GUI ingress not in version control.
 - #60 katmate-init: no link-only address, no form without `/home`.
-- #63 installer `disk` check (closes at B1) · #68 the medium's remaining
-  branches · #72–#82 follow-ups · #83 four failed TPM units on systemd 263.
+- #68 the medium's remaining branches · #72–#82 follow-ups · #83 four failed
+  TPM units on systemd 263 · #84 console floods · #85 downloads that do not
+  expect stalls.
 
 ## Next steps
 

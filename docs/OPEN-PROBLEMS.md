@@ -233,7 +233,7 @@ repository.
    included. Likely consumer `app_web.con` (inferred). Kept by operator
    ruling; the fix belongs to C1 (#17): per-LV DAC in `ExecStartPre=+`.
    SECURITY-MODEL gap 16. On MINIS `host` is also in `disk`, which reaches the
-   whole disk regardless of the rule (gap 16's note of 2026-10-14; #63).
+   whole disk regardless of the rule (gap 16's note of 2026-10-14).
 
 44. **Nothing checks that the unit's `addr=` and the image's uplink `Path=`
    agree.** `addr=0x4` in `katmate-sys-driver@.service` and
@@ -316,15 +316,6 @@ repository.
    `dm-snapshot`.** Observed on 2026-10-14 (module tree absent after a kernel
    upgrade, INVARIANTS); a thin snapshot should need `dm-thin-pool` only. Not
    investigated. Source: `w2-report.md` S2.3, H2.
-
-63. **The installer does not refuse a desktop user in the `disk` group.**
-   Membership in `disk` gives write access to the LUKS mapping, the host root
-   LV and the raw NVMe device (SECURITY-MODEL gap 16, note of 2026-10-14).
-   `installer/postinstall.sh:28` creates the user with `-G wheel` only, so a
-   fresh install is not affected today.
-   **2026-12-04:** `install.sh` refuses it in *Verification* (`3b5b689`); the
-   check's logic ran only in a fixture (rp1). Closes when the Cubi's next
-   install runs it (B1) ([ADR-041](adr/ADR-041.md) item 3).
 
 66. **Install media and release runs depend on Arch's packager keys, and a
    key near its expiry stops them.** `build/iso.sh` refuses to build a medium
@@ -448,6 +439,55 @@ repository.
     is not affected. Known upstream
     ([systemd #45599](https://github.com/systemd/systemd/issues/45599),
     [#43848](https://github.com/systemd/systemd/issues/43848)). A fresh
-    install is expected to show the same; the next Cubi install tells.
+    install on a machine with a TPM is expected to show the same. The Cubi's
+    install of 2026-12-30, on the same systemd, shows 0 failed units and does
+    not answer it: its kernel log has no ACPI `TPM2` table and no TPM.
     **Open:** mask the units, or leave them until Arch settles it.
     (2026-12-25, MINIS)
+
+84. **A guest can flood its serial console.** Two effects, both measured in
+    rel4 (2026-12-30; mechanism: `docs/INVARIANTS.md`). Not for
+    `v0.2.0-beta3`.
+    - **In the guest:** the flood stops the timers of the CPU that serves the
+      console, if another CPU writes it. AppVMs have two vCPUs and are exposed:
+      root in the guest, and most likely any app, because `vm-agent` sends an
+      app's stderr to `/dev/null` but leaves it its own stdout, which is the
+      console (read in the code, not observed). netVM has one vCPU, and a flood
+      from the console's own CPU did no such harm in the test. The guest harms
+      only itself; the layer builder has its bound on the host.
+    - **On the host:** every guest's console is journal input (SECURITY-MODEL
+      gap 15), netVM's included. No unit and no `journald.conf` of ours sets a
+      limit; journald's defaults apply. The serial line carries about 72 to
+      80 kB/s, one VM exit per byte. The rate limit (10000 messages in 30 s,
+      more with free space) does not bite on text without newlines, which
+      arrives as 48K messages (the Cubi: 86 MB in 20 minutes, nothing
+      suppressed); on one-letter lines it dropped 98 % and the journal still
+      grew by up to 16 MB in 32 s. The size limit holds (a tenth of the file
+      system, at most 4 GB, with 15 % or 4 GB kept free), so the disk does not
+      fill; the host's older logs are deleted instead, 4 GB in a little over
+      two hours at that rate.
+    Candidates, none decided: `LogNamespace=` with a size of its own for the
+    VM units, `LogRateLimit…=` on them, stdout to `/dev/null` in `vm-agent`,
+    a virtio console.
+
+85. **Download paths that do not expect stalls.** The rule is in
+    `docs/INVARIANTS.md`; read in the tree on 2026-12-30, not measured unless
+    said:
+    - **`installer/lib/release.sh`, the release from a URL** (`curl --retry 3`):
+      no bound on a silent connection, and a retry starts the file again. The
+      largest file is about 780 MB, and users meet this path first.
+    - **`installer/install.sh` without the medium** (`pacman`, `pacstrap`):
+      pacman's own timeout, partial files kept, but three attempts in all, also
+      when each one advances.
+    - **`build/iso.sh`:** the offline repository the same, three attempts;
+      `mkarchiso`'s own download once.
+    - **`build/foundation.sh`, `build/netvm.sh`:** `debootstrap` calls `wget`
+      without a timeout (`wget`'s default is 900 s of silence); then `apt-get`
+      once, with apt's own retries; a failure ends the build, and nothing
+      fetched is kept for the next one.
+    - **`git clone` of waypipe** (`build/foundation.sh`,
+      `build/waypipe-host.sh`): no timeout, one attempt, nothing kept.
+    - **`cargo`** (both waypipe builds, `agent/`): cargo's timeout and three
+      retries, finished crates kept, in the image build only until its end.
+    - **`katmate-default-layers` between two builds of a layer:** each build
+      starts from an empty snapshot, so what the failed one fetched is lost.
