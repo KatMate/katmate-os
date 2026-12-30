@@ -147,6 +147,22 @@ same "fetch: five in a row without anything new end it" "100|9" "$rc|$(cat "$T/c
 aptdirs
 rc=0; out="$(g fetch apt-download flaky 99 99)" || rc=$?
 same "fetch: the total cap holds against endless small steps" "100|12" "$rc|$(cat "$T/count")"
+# The mirrors go away, before any download or after a part of one. The guest's
+# exit trap reports the last phase entered.
+printf '#!/bin/bash\necho 1000 >"$T/web/fails"; exit "$1"\n' >"$T/bin/part"
+chmod +x "$T/bin/part"
+gone() { # gone <mirror failures at the start> <commands>: "<rc>|<last phase>|<attempts>"
+  local out rc=0
+  aptdirs
+  echo "$1" >"$T/web/fails"
+  out="$(bash -c 'source "$1"; NET_WAIT_SECS=1; eval "$2"' _ "$G" "$2" 2>&1)" || rc=$?
+  printf '%s|%s|%s' "$rc" "$(sed -n 's/^KMB-PHASE \([a-z-]*\) .*/\1/p' <<<"$out" | tail -n 1)" "$(grep -c '^KMB-TRY' <<<"$out" || true)"
+}
+same "fetch: no mirror before any download is net-wait's failure" "1|net-wait|0" "$(gone 1000 'fetch apt-update true')"
+same "fetch: no mirror after an attempt is the download's" "1|apt-download|1" "$(gone 0 'fetch apt-download part 100')"
+same "fetch: no mirror between the indexes and the packages, too" "1|apt-download|1" \
+  "$(gone 0 'fetch apt-update part 0; fetch apt-download true')"
+web
 aptdirs
 echo 0123456789 >"$T/var/cache/apt/archives/b.deb"; echo 01234 >"$T/var/lib/apt/lists/partial/x"
 echo 0123456789 >"$T/var/lib/apt/lists/partial/x.FAILED"; touch "$T/var/lib/apt/lists/lock"

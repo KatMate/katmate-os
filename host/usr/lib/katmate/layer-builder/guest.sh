@@ -139,6 +139,7 @@ TRIES=5
 TRIES_MAX=60
 STALL_SECS=60
 STALL_BYTES=262144
+FETCHED=""   # set once an attempt at a download has run
 APT_NET=(-q -o Acquire::Retries=0 -o Acquire::http::Timeout=20)
 
 # inrelease_ok <file> <suite>: Debian's InRelease by its form, because a
@@ -170,13 +171,20 @@ mirror_missing() {
   done
 }
 
+# net_wait <phase>: until every mirror answers. Giving up is a failure of
+# net-wait, which katmate-default-layers repeats without a limit; once an
+# attempt at a download has run it is a failure of <phase>, because a new build
+# starts from nothing and would fetch it all again.
 net_wait() {
   local t0=$SECONDS why last=""
   phase net-wait
   while why="$(mirror_missing)"; [[ -n "$why" ]]; do
     [[ "$why" == "$last" ]] || printf 'KMB-NET-WAIT %s\n' "$why"
     last="$why"
-    (( SECONDS - t0 < NET_WAIT_SECS )) || die "no mirror within $NET_WAIT_SECS s: $why"
+    if (( SECONDS - t0 >= NET_WAIT_SECS )); then
+      [[ -z "$FETCHED" ]] || phase "$1"
+      die "no mirror within $NET_WAIT_SECS s: $why"
+    fi
     sleep 2
   done
   printf 'KMB-NET-WAIT ok after %s s\n' "$((SECONDS - t0))"
@@ -228,8 +236,9 @@ fetch() {
   shift
   best="$(kept)"
   for (( n = 1; n <= TRIES_MAX; n++ )); do
-    net_wait
+    net_wait "$name"
     phase "$name"
+    FETCHED=1
     rc=0
     bounded "$@" || rc=$?
     now="$(kept)"
@@ -286,10 +295,11 @@ mapfile -t SOURCES < <(sed -n -E 's/^deb (http:[^ ]+) ([^ ]+) .*/\1 \2/p' "$T/et
 netc before-update
 # Error-Mode=any: without it apt-get update exits 0 when a source could not be
 # reached, the security one included. CompressionTypes=xz: when Packages.xz
-# breaks off, apt would start the larger Packages.gz beside it.
+# breaks off, apt would start the larger Packages.gz beside it. Languages=none:
+# no build reads the translated descriptions.
 fetch apt-update apt-get update "${APT_NET[@]}" -o APT::Update::Error-Mode=any \
-  -o Acquire::IndexTargets::deb::Packages::CompressionTypes=xz \
-  -o Acquire::IndexTargets::deb::Translations::CompressionTypes=xz
+  -o Acquire::Languages=none \
+  -o Acquire::IndexTargets::deb::Packages::CompressionTypes=xz
 netc after-update
 lists=("$T"/var/lib/apt/lists/*_Packages)
 [[ -e "${lists[0]}" ]] \

@@ -20,9 +20,10 @@
   be assigned in this release.
 - **A wired network with DHCP and a way out to the Internet** on that card.
   netVM asks for its address by DHCP, and the first boot downloads the app
-  layers from Debian's mirror (about 380 MB for the three). A network without
-  DHCP needs a static uplink (*A static uplink*, below). A network with a
-  login page (a captive portal) does not work for the first boot.
+  layers from Debian's mirror (about 360 MB for the three, computed). A
+  network without DHCP needs a static uplink (*A static uplink*, below). A
+  network with a login page (a captive portal) does not work for the first
+  boot.
 - The **KatMate install medium** of the release's tag on a USB stick
   (*The install medium*, below). It installs offline. The fallback is the
   stock Arch Linux live ISO, which needs a network for pacstrap

@@ -27,7 +27,8 @@
 #   net-wait — no mirror answered. Nothing else could be built either, so the
 #       run waits (30 s, doubling to 5 min) and tries again, for as long as it
 #       takes and without a reboot.
-#   apt-update, apt-download — a download failed. The same wait, but at most
+#   apt-update, apt-download — a download failed, or the network went away
+#       after a part of it and did not come back. The same wait, but at most
 #       NET_TRIES times for a layer, because every try fetches everything
 #       again; then the next layer has its turn.
 #   any other — the next layer has its turn.
@@ -225,7 +226,9 @@ unit_id() { systemctl show -p InvocationID --value "katmate-builder@$1.service" 
 # invocation and the builder's state names it. Then, in order: the phase of
 # the console's "KMB-RESULT FAIL <phase> <rc>"; "finish" when the console says
 # "KMB-RESULT OK" (the host refused the result); the last "KMB-PHASE <phase>"
-# (a timeout prints no KMB-RESULT); "prepare" when there is no console.
+# (a build ended from outside prints no KMB-RESULT), but a net-wait after a
+# download is that download's, as guest.sh has it; "prepare" when there is no
+# console.
 # "check" is a refusal before the unit started. The console is guest output:
 # it only names the phase.
 phase_of() {
@@ -256,6 +259,10 @@ phase_of() {
         else
             line="$(grep -a '^KMB-PHASE ' "$console" | tail -n 1 || true)"
             phase="$(cut -d' ' -f2 <<<"$line")"
+            if [[ "$phase" == net-wait ]]; then
+                line="$(grep -a -E '^KMB-PHASE apt-(update|download) ' "$console" | tail -n 1 || true)"
+                [[ -z "$line" ]] || phase="$(cut -d' ' -f2 <<<"$line")"
+            fi
         fi
     fi
     [[ -n "$phase" ]] || phase=prepare
@@ -391,6 +398,8 @@ while (( ${#QUEUE[@]} > 0 )); do
     LSTATE[$l]=failed
     FAILED+=("$l:$phase")
     QUEUE=("${QUEUE[@]:1}")
+    delay=$RETRY_MIN
+    told=""
     status building "$l: build failed ${LDETAIL[$l]}" critical
 done
 

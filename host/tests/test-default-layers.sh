@@ -155,6 +155,8 @@ build)
            echo "FAIL SERVICE_RESULT=timeout, not success; the console holds 0 'KMB-RESULT OK' lines, not exactly 1" >"$log/result" ;;
   stall)   printf 'KMB-PHASE net-wait 1\nKMB-PHASE %s 2\n' "$phase" >"$log/console.log"
            echo "FAIL stopped by katmate-builder-watch: no progress for 300 s in $phase; the console holds 0 'KMB-RESULT OK' lines, not exactly 1" >"$log/result" ;;
+  late)    printf 'KMB-PHASE net-wait 1\nKMB-PHASE %s 2\nKMB-PHASE net-wait 3\n' "$phase" >"$log/console.log"
+           echo "FAIL stopped by katmate-builder-watch: no progress for 420 s in net-wait; the console holds 0 'KMB-RESULT OK' lines, not exactly 1" >"$log/result" ;;
   finish)  printf 'KMB-PHASE finished 3\nKMB-RESULT OK\n' >"$log/console.log"
            echo "FAIL the data disk's manifest member hashes to x" >"$log/result" ;;
   prepare|stale) : >"$log/console.log"; echo "FAIL refused at preparation: stub" >"$log/result" ;;
@@ -295,6 +297,24 @@ same "download: FAILED and the summary" \
   "$(st FAILED)|$(st SUMMARY)"
 same "download: the last event says it stopped, and how to go on without a reboot" \
   "critical|stopped, without web: tried again at the next boot, or now with: sudo systemctl start katmate-default-layers" "$(st URGENCY)|$(st EVENT)"
+
+# Ended from outside while it waited for the network, after a part of the
+# download: three tries, not without a limit.
+reset
+echo "late apt-download" >"$T/sc/build.web"
+out="$(timeout 20 "$H" 2>&1)" && rc=0 || rc=$?   # without a limit it never ends
+same "download: a net-wait after it counts as the download's" \
+  "1|web:apt-download|30 60|build web|build web|build web|build office|provision app_work|menu|build vault|provision app_vault|menu" \
+  "$rc|$(st FAILED)|$(sleeps)|$(calls)"
+
+# A layer given up leaves nothing behind for the next one's waiting.
+reset
+printf 'fail net-wait\nfail apt-download\n' >"$T/sc/build.web"
+printf 'fail net-wait\nok\n' >"$T/sc/build.office"
+out="$(run 2>&1)" && rc=0 || rc=$?
+same "given up: the next layer waits from the start again" "1|web:apt-download|30 60 120 30" "$rc|$(st FAILED)|$(sleeps)"
+same "given up: and its waiting is an event" 1 \
+  "$(grep -cxF "[katmate-default-layers] no connection to Debian's servers yet: office is built as soon as there is one, without a reboot. Is the network cable in?" <<<"$out" || true)"
 
 reset
 printf 'timeout apt-update\nok\n' >"$T/sc/build.web"
