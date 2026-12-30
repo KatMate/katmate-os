@@ -291,8 +291,10 @@ expect_fail "download: three tries, then the next layer; exit 1" 1 "web: the dow
 same "download: the others are built" \
   "build web|build web|build web|build office|provision app_work|menu|build vault|provision app_vault|menu" "$(calls)"
 same "download: FAILED and the summary" \
-  "web:apt-download|default layers: web failed in apt-download, office built in 0 s, vault built in 0 s; 2 AppVMs ready; web tried again at the next boot" \
+  "web:apt-download|default layers: web failed in apt-download, office built in 0 s, vault built in 0 s; 2 AppVMs ready; web tried again at the next boot, or now with: sudo systemctl start katmate-default-layers" \
   "$(st FAILED)|$(st SUMMARY)"
+same "download: the last event says it stopped, and how to go on without a reboot" \
+  "critical|stopped, without web: tried again at the next boot, or now with: sudo systemctl start katmate-default-layers" "$(st URGENCY)|$(st EVENT)"
 
 reset
 printf 'timeout apt-update\nok\n' >"$T/sc/build.web"
@@ -312,7 +314,7 @@ echo "fail apt-install" >"$T/sc/build.office"
 out="$(run 2>&1)" && rc=0 || rc=$?
 same "other phase: office fails in apt-install, exit 1, no wait" "1|" "$rc|$(sleeps)"
 same "other phase: vault still built" "build web|$P_WEB|build office|build vault|provision app_vault|menu" "$(calls)"
-same "other phase: office's event in the journal" 1 "$(grep -cxF '[katmate-default-layers] office: build failed in apt-install; tried again at the next boot' <<<"$out" || true)"
+same "other phase: office's event in the journal" 1 "$(grep -cxF '[katmate-default-layers] office: build failed in apt-install' <<<"$out" || true)"
 same "other phase: STATE failed, FAILED office only" "failed|office:apt-install" "$(st STATE)|$(st FAILED)"
 
 # --- 6. how the phase is read ---------------------------------------------------------------
@@ -366,7 +368,7 @@ printf 'class = "app"\nclass = "app"\n' >"$T/etc/katmate/vm/app_bad.toml"
 expect_fail "refused: an unreadable T1 file, exit 1, no build" 1 "duplicate key 'class'" run
 same "refused: in the status" "failed|refused|" "$(st STATE)|$(st FAILED)|$(calls)"
 n=$((n + 1))
-if [[ "$(st EVENT)" == "default layers refused: "*"duplicate key 'class'"*"; tried again at the next boot" ]]; then pass "refused: the event names the reason"; else fail "refused: the event names the reason" "$(st EVENT)"; fi
+if [[ "$(st EVENT)" == "default layers refused: "*"duplicate key 'class'"*"; tried again at the next boot, or now with: sudo systemctl start katmate-default-layers" ]]; then pass "refused: the event names the reason"; else fail "refused: the event names the reason" "$(st EVENT)"; fi
 rm "$T/etc/katmate/vm/app_bad.toml"
 
 # --- 10. km-default-layers-notify ------------------------------------------------------------------

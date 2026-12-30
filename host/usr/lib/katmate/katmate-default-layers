@@ -31,7 +31,8 @@
 #       NET_TRIES times for a layer, because every try fetches everything
 #       again; then the next layer has its turn.
 #   any other — the next layer has its turn.
-# A layer given up here is tried again at the next boot. One that got its meta
+# A layer given up here is tried again at the next boot, or when the unit is
+# started again; the last event says both. One that got its meta
 # from somewhere else during a wait is left alone, its instances too.
 #
 # Exit: 0 nothing to do, or every step done; 1 a build, a provision or a menu
@@ -58,6 +59,8 @@ SLOT=06
 READY_TIMEOUT=60
 READY_POLL=2
 NET_TRIES=3
+# How a run is started again without a reboot, for the messages.
+AGAIN="tried again at the next boot, or now with: sudo systemctl start katmate-default-layers"
 RETRY_MIN=30
 RETRY_MAX=300
 
@@ -103,7 +106,7 @@ summary() {
     done
     printf 'default layers: %s; %s AppVMs ready' "$(join ', ' "${parts[@]}")" "${#READY[@]}"
     (( ${#PARTIAL[@]} == 0 )) || printf '; left as they are: %s' "$(join ', ' "${PARTIAL[@]}")"
-    (( ${#retry[@]} == 0 )) || printf '; %s tried again at the next boot' "$(join ', ' "${retry[@]}")"
+    (( ${#retry[@]} == 0 )) || [[ "$STATE" != failed ]] || printf '; %s %s' "$(join ', ' "${retry[@]}")" "$AGAIN"
 }
 
 # status <state> [<event> [critical]]: rewrite the status file. An event is a
@@ -144,7 +147,7 @@ km_die() {
     local m="${*//$'\n'/ }"
     printf '[%s] FATAL: %s\n' "$KM_PROG" "$m" >&2
     FAILED+=(refused)
-    status failed "default layers refused: $m; tried again at the next boot" critical
+    status failed "default layers refused: $m; $AGAIN" critical
     exit 1
 }
 
@@ -206,7 +209,7 @@ until why="$(not_ready)"; do
     if (( SECONDS >= deadline )); then
         for l in "${ORDER[@]}"; do LSTATE[$l]=not-tried; done
         FAILED+=(netvm)
-        status failed "netVM not ready after $READY_TIMEOUT s ($why); $(join ', ' "${ORDER[@]}") tried again at the next boot" critical
+        status failed "netVM not ready after $READY_TIMEOUT s ($why); $(join ', ' "${ORDER[@]}") $AGAIN" critical
         exit 1
     fi
     sleep "$READY_POLL"
@@ -388,7 +391,7 @@ while (( ${#QUEUE[@]} > 0 )); do
     LSTATE[$l]=failed
     FAILED+=("$l:$phase")
     QUEUE=("${QUEUE[@]:1}")
-    status building "$l: build failed ${LDETAIL[$l]}; tried again at the next boot" critical
+    status building "$l: build failed ${LDETAIL[$l]}" critical
 done
 
 if (( ${#FAILED[@]} == 0 )); then
@@ -396,6 +399,14 @@ if (( ${#FAILED[@]} == 0 )); then
     km_log "done: $(summary)"
     exit 0
 fi
-status failed
+unbuilt=()
+for l in "${ORDER[@]}"; do
+    [[ "${LSTATE[$l]}" != failed ]] || unbuilt+=("$l")
+done
+if (( ${#unbuilt[@]} > 0 )); then
+    status failed "stopped, without $(join ', ' "${unbuilt[@]}"): $AGAIN" critical
+else
+    status failed
+fi
 km_log "failed (${FAILED[*]}): $(summary)"
 exit 1

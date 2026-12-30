@@ -277,7 +277,9 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
     unchanged. Then `apt-update`, `apt-resolve` (a simulated install, so that
     a package that does not exist is not taken for a network failure),
     `apt-download` and `apt-install` without the network. Output goes through
-    a pipe; `KMB-RX <bytes>` reports progress every 30 s.
+    a pipe; `KMB-RX <bytes>` reports progress every 30 s, and `KMB-TRY` after
+    each attempt what apt keeps (`kept=`, `new=`, in bytes) and the attempts
+    in a row that brought nothing (`idle=`).
     `katmate-builder-watch@<layer>.service` (T3, bound to the builder's unit)
     runs the T4 helper `/usr/lib/katmate/katmate-builder-watch`, which reads
     the console in the journal and stops a build that no longer moves; the
@@ -522,7 +524,7 @@ P1, after open problem #66 clears): the Cubi's first boot builds `web`,
 `office` and `vault`. Record the pool's `Data%` before and after each layer;
 `LAYER_RESERVE_MB` (`installer/install.sh`) is corrected before publishing
 if `office` exceeds it. B1 also checks that the desktop user is not in `disk`
-(`id -nG`, open problem #63) and records `efibootmgr -v` (open problem #79).
+(`id -nG`) and records `efibootmgr -v` (open problem #79).
 
 **5. Publish, after the Cubi gate passes** (Acer; `gh` logged in as KatMate).
 The upload took about two hours on the lab's LTE uplink.

@@ -6,6 +6,11 @@ Report files cited as sources (`*-report.md`) are outside the repository.
 Recurring family: **a check that cannot fire is indistinguishable from a check
 that found nothing** — make the condition true on purpose and see it noticed.
 
+- **Every download in KatMate must expect stalls** (design rule, operator,
+  2026-12-30): a timeout on silence, several attempts, and finished parts kept
+  between them. On the operator's LTE line a larger download always stalls at
+  least once. The layer builder follows it (`guest.sh`, `fetch`); the paths
+  that do not yet are in open problem #85.
 - **The guest serial console is durable in the host journal.** The VM unit
   binds the serial line to stdio with `StandardOutput=journal`, so guest boot
   output outlives the guest and a host reboot. It is an observation path and an
@@ -498,8 +503,16 @@ that found nothing** — make the condition true on purpose and see it noticed.
   flood can also pass unnoticed. Any bound inside the guest (`timeout`,
   `sleep`, apt's own) can hang with it; a bound that must hold sits on the
   host. Nothing that redraws a progress line belongs on such a console.
-  (rel4, 2026-12-30: 36.7 s on MINIS with a loop of `printf` alone; 1227 s on
-  the Cubi, apt's progress during a stalled download)
+  (rel4, 2026-12-30, with a loop of `printf` alone: 37 s on MINIS and 37.9 s
+  on the Cubi, for as long as the loop ran; 1227 s on the Cubi with apt's
+  progress during a stalled download)
+- **apt resumes a partial file across separate runs,** package files
+  (`/var/cache/apt/archives/partial/`) and indexes
+  (`/var/lib/apt/lists/partial/`) alike, with a `Range:` request the Debian
+  mirror answers with 206. When `Packages.xz` breaks off, apt starts the
+  larger `Packages.gz` in the same run, unless
+  `Acquire::IndexTargets::deb::Packages::CompressionTypes=xz` is set. (rel4,
+  2026-12-30, MINIS, apt 3.0.4)
 - **apt spins while its queue is full and a failed item waits for its retry**
   (Debian #1111554, apt 3.0.4), redrawing its progress each turn. Run apt
   with `Acquire::Retries=0` where its output reaches a serial console, and

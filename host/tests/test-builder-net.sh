@@ -42,7 +42,7 @@ G="$T/guest-net.sh"
   echo 'set -euo pipefail; export PATH="$T/bin:/usr/bin"; rx() { cat "$T/rx"; }; PHASE=start'
   sed -n -e '/^die() /p' -e '/^phase() /p' "$K/layer-builder/guest.sh"
   sed -n '/^NET_WAIT_SECS=/,/^APT_NET=/p' "$K/layer-builder/guest.sh"
-  for f in inrelease_ok mirror_missing net_wait bounded fetch; do
+  for f in inrelease_ok mirror_missing net_wait bounded kept fetch; do
     grep -qxF "$f() {" "$K/layer-builder/guest.sh" || die "guest.sh has no function $f"
     sed -n "/^$f() {\$/,/^}\$/p" "$K/layer-builder/guest.sh"
   done
@@ -52,6 +52,7 @@ rw "$G" /usr/lib/apt/apt-helper apt-helper
 rw "$G" /tmp/ "$T/"
 rw "$G" /run/kmb/ "$T/"
 rw "$G" STALL_SECS=60 STALL_SECS=2
+rw "$G" TRIES_MAX=60 TRIES_MAX=12
 rw "$G" 'sleep 5' 'sleep 0.3'
 rw "$G" 'sleep 2' 'sleep 0.1'
 g() { bash -c 'source "$1"; shift; "$@"' _ "$G" "$@" 2>&1; }
@@ -117,19 +118,39 @@ rc=0; out="$(g bounded bash -c 'for i in 1 2 3 4 5; do echo $((i * 300000)) >"$T
 same "bounded: a moving download is left alone" "0|whole" "$rc|$out"
 
 web
+# flaky <n> [<k>]: fails until attempt n; up to attempt k each one adds to a
+# partial file.
 cat >"$T/bin/flaky" <<'EOS'
 #!/bin/bash
 c="$(cat "$T/count" 2>/dev/null || echo 0)"; echo $((c + 1)) >"$T/count"
+(( c >= ${2:-0} )) || printf 12345 >>"$T/var/cache/apt/archives/partial/a.deb"
 echo "try $((c + 1))"; (( c + 1 >= $1 )) || exit 100
 EOS
+aptdirs() { rm -rf "${T:?}/var" "$T/count"; mkdir -p "$T"/var/{lib/apt/lists,cache/apt/archives}/partial; }
+aptdirs
 chmod +x "$T/bin/flaky"
 rc=0; out="$(g fetch apt-download flaky 3)" || rc=$?
-same "fetch: the third attempt succeeds" "0|KMB-TRY apt-download 3/5 rc=0" "$rc|$(tail -n 1 <<<"$out")"
+same "fetch: the third attempt succeeds" "0|KMB-TRY apt-download 3 rc=0 kept=0 new=0 idle=3/5" "$rc|$(tail -n 1 <<<"$out")"
 same "fetch: the mirrors are asked before each attempt" "net-wait apt-download net-wait apt-download net-wait apt-download" \
   "$(sed -n 's/^KMB-PHASE \([a-z-]*\) .*/\1/p' <<<"$out" | paste -sd ' ')"
-rm -f "$T/count"
+aptdirs
 rc=0; out="$(g fetch apt-download flaky 99)" || rc=$?
-same "fetch: gives up after five, with the command's status" "100|5" "$rc|$(cat "$T/count")"
+same "fetch: gives up after five that kept nothing, with the command's status" "100|5" "$rc|$(cat "$T/count")"
+has "fetch: and says so" "ERROR: apt-download given up after 5 attempts, the last 5 without anything new" "$out"
+aptdirs
+rc=0; out="$(g fetch apt-download flaky 9 8)" || rc=$?
+same "fetch: attempts that advance a partial file do not count" "0|9|KMB-TRY apt-download 8 rc=100 kept=40 new=5 idle=0/5" \
+  "$rc|$(cat "$T/count")|$(grep 'apt-download 8 ' <<<"$out")"
+aptdirs
+rc=0; out="$(g fetch apt-download flaky 99 4)" || rc=$?
+same "fetch: five in a row without anything new end it" "100|9" "$rc|$(cat "$T/count")"
+aptdirs
+rc=0; out="$(g fetch apt-download flaky 99 99)" || rc=$?
+same "fetch: the total cap holds against endless small steps" "100|12" "$rc|$(cat "$T/count")"
+aptdirs
+echo 0123456789 >"$T/var/cache/apt/archives/b.deb"; echo 01234 >"$T/var/lib/apt/lists/partial/x"
+echo 0123456789 >"$T/var/lib/apt/lists/partial/x.FAILED"; touch "$T/var/lib/apt/lists/lock"
+same "kept: finished and partial files, not refused ones" 17 "$(g kept)"
 
 # --- katmate-builder-watch ------------------------------------------------------------
 W="$T/lib/katmate-builder-watch"

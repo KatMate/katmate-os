@@ -136,6 +136,7 @@ rx() { printf '%s' "$(</sys/class/net/$NIC/statistics/rx_bytes)"; }
 # and KMB-RX.
 NET_WAIT_SECS=300
 TRIES=5
+TRIES_MAX=60
 STALL_SECS=60
 STALL_BYTES=262144
 APT_NET=(-q -o Acquire::Retries=0 -o Acquire::http::Timeout=20)
@@ -211,19 +212,35 @@ bounded() {
   return "$rc"
 }
 
-# fetch <phase> <cmd...>: at most TRIES attempts, each once the mirrors answer.
-# apt resumes what an ended attempt left.
+# kept: bytes of what apt has fetched and keeps, finished files and partial
+# ones. apt asks for the rest of a partial file only.
+kept() {
+  find "$T/var/lib/apt/lists" "$T/var/cache/apt/archives" -type f ! -name lock ! -name '*.FAILED' \
+    -printf '%s\n' | awk '{ s += $1 } END { printf "%.0f", s }'
+}
+
+# fetch <phase> <cmd...>: attempts, each once the mirrors answer, until one
+# succeeds. On a line that stalls in every larger download an attempt is still
+# worth making while it brings something: only TRIES in a row that kept nothing
+# new end the phase, and TRIES_MAX in all.
 fetch() {
-  local name="$1" n rc=0
+  local name="$1" n idle=0 rc=0 best now
   shift
-  for (( n = 1; n <= TRIES; n++ )); do
+  best="$(kept)"
+  for (( n = 1; n <= TRIES_MAX; n++ )); do
     net_wait
     phase "$name"
     rc=0
     bounded "$@" || rc=$?
-    printf 'KMB-TRY %s %s/%s rc=%s\n' "$name" "$n" "$TRIES" "$rc"
+    now="$(kept)"
+    if (( now > best )); then idle=0; else idle=$((idle + 1)); fi
+    printf 'KMB-TRY %s %s rc=%s kept=%s new=%s idle=%s/%s\n' \
+      "$name" "$n" "$rc" "$now" "$((now > best ? now - best : 0))" "$idle" "$TRIES"
     (( rc != 0 )) || return 0
+    (( now <= best )) || best="$now"
+    (( idle < TRIES )) || break
   done
+  printf 'ERROR: %s given up after %s attempts, the last %s without anything new\n' "$name" "$((n > TRIES_MAX ? TRIES_MAX : n))" "$idle"
   exit "$rc"
 }
 
@@ -268,8 +285,11 @@ mapfile -t SOURCES < <(sed -n -E 's/^deb (http:[^ ]+) ([^ ]+) .*/\1 \2/p' "$T/et
 
 netc before-update
 # Error-Mode=any: without it apt-get update exits 0 when a source could not be
-# reached, the security one included.
-fetch apt-update apt-get update "${APT_NET[@]}" -o APT::Update::Error-Mode=any
+# reached, the security one included. CompressionTypes=xz: when Packages.xz
+# breaks off, apt would start the larger Packages.gz beside it.
+fetch apt-update apt-get update "${APT_NET[@]}" -o APT::Update::Error-Mode=any \
+  -o Acquire::IndexTargets::deb::Packages::CompressionTypes=xz \
+  -o Acquire::IndexTargets::deb::Translations::CompressionTypes=xz
 netc after-update
 lists=("$T"/var/lib/apt/lists/*_Packages)
 [[ -e "${lists[0]}" ]] \

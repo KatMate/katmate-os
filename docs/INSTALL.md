@@ -407,7 +407,9 @@ file from the mirror, and without one it tries again, at most five minutes
 apart, for as long as the machine is on. Plug in the cable, or fix the
 uplink; no reboot is needed for a cable. The status then says *waiting for
 the network*. A download that keeps breaking off is given up after three
-builds: the layer is left for the next boot and the next layer is built.
+builds: the next layer is built, and the last notification names what is
+missing. It is tried again at the next boot, or at once with
+`sudo systemctl start katmate-default-layers`.
 
 An AppVM that has only one of its home LV and delta is left as it is and
 reported as a critical notification. Repair a home without a delta with
