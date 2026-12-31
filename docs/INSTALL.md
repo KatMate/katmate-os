@@ -20,8 +20,8 @@
   be assigned in this release.
 - **A wired network with DHCP and a way out to the Internet** on that card.
   netVM asks for its address by DHCP, and the first boot downloads the app
-  layers from Debian's mirror (about 360 MB for the three, computed). A
-  network without DHCP needs a static uplink (*A static uplink*, below). A
+  layers from Debian's mirror (353 MB for the three, measured on 2026-12-31).
+  A network without DHCP needs a static uplink (*A static uplink*, below). A
   network with a login page (a captive portal) does not work for the first
   boot.
 - The **KatMate install medium** of the release's tag on a USB stick

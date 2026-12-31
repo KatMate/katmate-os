@@ -491,3 +491,33 @@ repository.
       retries, finished crates kept, in the image build only until its end.
     - **`katmate-default-layers` between two builds of a layer:** each build
       starts from an empty snapshot, so what the failed one fetched is lost.
+
+86. **Boot messages: `loglevel=3`, and an entry that shows them.** Wanted on
+    the medium and on the installed system: only critical kernel messages on
+    the screen, and a second, verbose boot entry for a boot that fails. After
+    `v0.2.0-beta3`. Read in the tree on 2026-12-31:
+    - **The medium** (`iso/efiboot/loader/entries/01-katmate-install.conf`)
+      sets neither `quiet` nor `loglevel`. It has one entry and a `timeout` of
+      3 s, so a second entry is reachable.
+    - **The installed system** already boots with `quiet splash loglevel=3`
+      (`installer/install.sh`, the boot entry). Only the verbose entry is
+      missing there. `timeout 0` hides the menu and `editor no` closes the
+      command line, so that entry needs a key held at boot, and
+      `docs/INSTALL.md` has to say which.
+
+87. **No CJK font in the web layer.** Firefox shows boxes for Chinese and
+    Japanese text (gate B1 of `v0.2.0-beta3`, the Cubi, 2026-12-31): the
+    foundation installs `fonts-dejavu-core` and `manifests/web.toml` adds no
+    font. After `v0.2.0-beta3`. Sizes from Debian 13's package index,
+    2026-12-31; nothing installed or looked at yet:
+
+    | Package | Download | Installed |
+    |---|---|---|
+    | `fonts-noto-cjk` (Chinese, Japanese, Korean) | 56.7 MB | 93.4 MB |
+    | `fonts-droid-fallback` | 1.8 MB | 7.5 MB |
+    | `fonts-wqy-microhei` | 1.6 MB | 5.3 MB |
+
+    None of the three has a dependency. With `fonts-noto-cjk` the web layer
+    downloads 194 MB instead of 138, and the first boot 410 MB instead of 353.
+    The coverage and the look of the two small ones are to be checked before
+    one is chosen. The office layer has the same gap for documents.
