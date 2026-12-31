@@ -9,10 +9,13 @@ Every architectural decision is mine. Each is recorded as an ADR in
 
 ## Why AI
 
-After 40 years of systems engineering and coding, I currently trust a good
-coding model working under my supervision more than a human developer to
-implement my architecture. AI is essential here, for development, for testing
-and for documentation.
+I have 40 years of systems engineering and coding behind me, and I am the
+single developer of KatMate OS. A good coding model, working under my
+supervision, implements my architecture. AI is essential here, for
+development, for testing and for documentation.
+
+The model's work is not taken on trust. It is checked as described under
+[How it is controlled](#how-it-is-controlled).
 
 ## What the AI does
 
@@ -40,7 +43,7 @@ it first. In short:
   verbatim, or the gate is not passed. What was not run is not claimed.
 - **Every commit on `main` is reviewed and GPG-signed by me**, except five
   documentation commits of 2026-10-08 (`cf580a4` to `c878a2f`) that reached
-  `main` unsigned from a cloud session.
+  `main` from a cloud session, signed with that session's key and not mine.
 
 ## What else this project is
 
