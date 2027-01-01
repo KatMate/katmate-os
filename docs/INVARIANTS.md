@@ -9,8 +9,11 @@ that found nothing** — make the condition true on purpose and see it noticed.
 - **Every download in KatMate must expect stalls** (design rule, operator,
   2026-12-30): a timeout on silence, several attempts, and finished parts kept
   between them. On the operator's LTE line a larger download always stalls at
-  least once. The layer builder follows it (`guest.sh`, `fetch`); the paths
-  that do not yet are in open problem #85.
+  least once. The layer builder follows it (`guest.sh`, `fetch`), and so does
+  the installer's release from a URL (`release.sh`, `rel_download`); the paths
+  that do not yet are in open problem #85. **Trap:** `curl --retry` does not
+  retry a connection reset (exit 56), and after a timeout it starts the file
+  again.
 - **The guest serial console is durable in the host journal.** The VM unit
   binds the serial line to stdio with `StandardOutput=journal`, so guest boot
   output outlives the guest and a host reboot. It is an observation path and an

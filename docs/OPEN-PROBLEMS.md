@@ -473,9 +473,14 @@ repository.
 85. **Download paths that do not expect stalls.** The rule is in
     `docs/INVARIANTS.md`; read in the tree on 2026-12-30, not measured unless
     said:
-    - **`installer/lib/release.sh`, the release from a URL** (`curl --retry 3`):
-      no bound on a silent connection, and a retry starts the file again. The
-      largest file is about 780 MB, and users meet this path first.
+    - **`installer/lib/release.sh`, the release from a URL:** done after
+      `v0.2.0-beta3` (`rel_download`), tested against a local server that
+      resets and falls silent (`installer/tests/test-release-download.sh`).
+      Against GitHub, 2027-01-01: both images fetched and verified on MINIS
+      (1.5 GB in 465 s, no stall on the way), and `netvm.img.zst` from a cloud
+      container with six attempts ended on purpose, each continued.
+      UNVERIFIED: a real stall on a real line, and an install from a URL to
+      its end (#68), which a draft release cannot serve.
     - **`installer/install.sh` without the medium** (`pacman`, `pacstrap`):
       pacman's own timeout, partial files kept, but three attempts in all, also
       when each one advances.

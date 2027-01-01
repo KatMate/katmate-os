@@ -29,7 +29,29 @@
 REL_SRC=""
 REL_DIR=""
 REL_IS_URL=0
+REL_WHY=""
 declare -gA REL_SUM=()     # file name -> sha256, from the verified SHA256SUMS
+
+# A larger download is expected to stall (docs/INVARIANTS.md). An attempt ends
+# after REL_STALL_SECS below REL_STALL_RATE bytes/s and the next one continues
+# the partial file; only REL_TRIES in a row without a new byte give up. The
+# pauses between those grow by REL_WAIT_SECS, so an outage of a few minutes is
+# waited out: the images are fetched after the target disk has been erased.
+REL_STALL_SECS=30
+REL_STALL_RATE=1000
+REL_TRIES=8
+REL_WAIT_SECS=10
+
+# rel_tree_url <tree>: the GitHub release an extracted archive belongs to, by
+# its directory name, katmate-os-v<n>…; nothing for any other name. Never
+# releases/latest: GitHub leaves prereleases out of it, and rel_check_tree
+# refuses a release of another tag.
+rel_tree_url() {
+  [[ "${1##*/}" =~ ^katmate-os-(v[0-9][A-Za-z0-9._-]*)$ ]] || return 0
+  rel_tag_url "${BASH_REMATCH[1]}"
+}
+
+rel_tag_url() { printf 'https://github.com/KatMate/katmate-os/releases/download/%s' "$1"; }
 
 rel_open() {
   local src="$1" stage="$2"
@@ -57,6 +79,32 @@ rel_stage() {
   REL_DIR="$new"
 }
 
+# rel_download <url> <file>: fetch <url> into <file>, continuing what <file>
+# already holds. Sets REL_WHY when it gives up. Every attempt starts from <url>
+# again, because GitHub redirects to an address that expires.
+rel_download() {
+  local url="$1" out="$2" rc code have best=0 idle=0
+  while :; do
+    rc=0
+    code="$(curl -fL -C - --proto '=https' --tlsv1.2 --connect-timeout "$REL_STALL_SECS" \
+              --speed-limit "$REL_STALL_RATE" --speed-time "$REL_STALL_SECS" \
+              -w '%{http_code}' -o "$out" "$url")" || rc=$?
+    (( rc != 0 )) || return 0
+    REL_WHY="curl exit $rc, HTTP $code"
+    case "$rc:$code" in
+      22:408|22:429|22:5??) ;;
+      22:416) [[ ! -s "$out" ]] || return 0; return 1 ;;  # nothing left to fetch; the caller verifies
+      22:*|23:*|60:*) return 1 ;;                         # refused, disk full, certificate
+      33:*) rm -f -- "$out" ;;                            # the server cannot resume
+    esac
+    have="$(stat -c %s -- "$out" 2>/dev/null || echo 0)"
+    if (( have > best )); then best="$have"; idle=0; else idle=$((idle + 1)); fi
+    (( idle < REL_TRIES )) || { REL_WHY+=", $REL_TRIES attempts without anything new"; return 1; }
+    echo "  Download interrupted ($REL_WHY) at $have bytes; continuing in $((idle * REL_WAIT_SECS)) s."
+    sleep "$((idle * REL_WAIT_SECS))"
+  done
+}
+
 # rel_fetch <name>: make <name> present in REL_DIR. A name is a flat file name;
 # anything else is refused before it can become a path or a URL.
 rel_fetch() {
@@ -64,8 +112,8 @@ rel_fetch() {
   [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "Release file name '$name' is not a flat name."
   if (( REL_IS_URL )); then
     [[ -f "$REL_DIR/$name" ]] && return 0
-    curl -fL --retry 3 --proto '=https' --tlsv1.2 -o "$REL_DIR/.$name.part" "$REL_SRC/$name" \
-      || die "Cannot download $REL_SRC/$name"
+    rel_download "$REL_SRC/$name" "$REL_DIR/.$name.part" \
+      || die "Cannot download $REL_SRC/$name ($REL_WHY)."
     mv -f -- "$REL_DIR/.$name.part" "$REL_DIR/$name"
   else
     [[ -f "$REL_DIR/$name" ]] || die "Release file missing from $REL_DIR: $name"

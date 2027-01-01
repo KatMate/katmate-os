@@ -30,7 +30,6 @@ set -euo pipefail
 # Release key (ADR-020; installer/katmate-release.asc). The fingerprint is
 # pinned here and the key file must carry it.
 RELEASE_KEY_FPR="3F49AE514562ACD3FF9D6049F8841B7B3D3AB436"
-DEFAULT_RELEASE_URL="https://github.com/KatMate/katmate-os/releases/latest/download"
 
 # Minimum requirements
 MIN_DISK_GB=32
@@ -154,12 +153,13 @@ source "$TREE/installer/lib/packages.sh"
 # Install medium
 # ---------------------------------------------------------------------------
 # On the KatMate install medium (iso/, build/iso.sh) pacstrap reads the
-# medium's own repository, and the release URL is pinned to the tag the
-# medium was built from. Anywhere else both stay as they were.
+# medium's own repository. The release URL offered is that of the medium's
+# tag; elsewhere, of the tag in the name of the extracted archive.
 
 ISO_ENV=/etc/katmate-iso/iso.env
 ISO_PACMAN_CONF=/etc/katmate-iso/pacman-offline.conf
 ON_ISO=0
+DEFAULT_RELEASE_URL="$(rel_tree_url "$TREE")"
 if [[ -e "$ISO_ENV" ]]; then
   ISO_TAG="$(rel_env_get "$ISO_ENV" ISO_RELEASE_TAG)"
   [[ "$ISO_TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "$ISO_ENV: malformed ISO_RELEASE_TAG '$ISO_TAG'."
@@ -173,7 +173,7 @@ if [[ -e "$ISO_ENV" ]]; then
   [[ "$TODAY" < "$ISO_VALID_UNTIL" ]] \
     || die "This install medium expired on $ISO_VALID_UNTIL (UTC); the clock says $TODAY. Its packages are signed by keys that are no longer valid. Get a newer medium, or check the clock."
   ON_ISO=1
-  DEFAULT_RELEASE_URL="https://github.com/KatMate/katmate-os/releases/download/$ISO_TAG"
+  DEFAULT_RELEASE_URL="$(rel_tag_url "$ISO_TAG")"
   echo "KatMate install medium, release $ISO_TAG: packages come from the medium."
 fi
 
@@ -237,7 +237,7 @@ elif [[ -n "$LM_REL_DEVS" ]]; then
   echo "Release medium $LM_REL_DEVS, mounted read-only at $REL_MNT."
 else
   echo "Release source: a directory holding the release files (USB), or a URL."
-  read -rp "Release source [$DEFAULT_RELEASE_URL]: " REL_SOURCE
+  read -rp "Release source${DEFAULT_RELEASE_URL:+ [$DEFAULT_RELEASE_URL]}: " REL_SOURCE
   REL_SOURCE="${REL_SOURCE:-$DEFAULT_RELEASE_URL}"
 fi
 REL_SOURCE="${REL_SOURCE%/}"

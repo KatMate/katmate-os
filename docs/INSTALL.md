@@ -237,8 +237,12 @@ install medium the launcher does this (*The install medium*).
    on the install medium needs none. `KM_RELEASE_SRC` if set; else exactly one
    `KMRELEASE` filesystem, mounted read-only at `/run/katmate/release` without
    a question (more than one: refused); else a prompt for a directory or a
-   URL. The default URL is the latest GitHub release, or on the install medium
-   the release of the medium's own tag.
+   URL. The default URL is the GitHub release of the installer's own tag: the
+   medium's, or elsewhere the one in the name of the extracted archive's
+   directory (any other name: no default). Up to `v0.2.0-beta3` the default on
+   the stock Arch ISO is `releases/latest`, which GitHub answers with 404 for a
+   prerelease: type `https://github.com/KatMate/katmate-os/releases/download/<tag>`
+   there.
 4. **Network** — on the install medium only for a URL source; elsewhere
    always, because pacstrap needs it. A check, not a configuration. Online
    test over HTTPS (`curl` to `archlinux.org`, 5 s; ICMP is not used). If
@@ -252,6 +256,10 @@ install medium the launcher does this (*The install medium*).
    `NETVM_ROOT_UNLOCKED=no`; `images.list` must carry exactly the two
    images, the foundation and netVM (no app layer ships, [ADR-043](adr/ADR-043.md),
    note of 2026-11-29). Every file is checked against `SHA256SUMS` before it is used.
+   From a URL, the two images are downloaded after the disk has been erased. A
+   download that stalls or breaks off is continued where it stopped; only
+   eight attempts in a row without a new byte end the install, which then
+   starts over.
 6. **RAM** — refused below 16 GB, before any disk is touched.
 7. **Identity** — hostname (RFC 1123 label), username
    (`^[a-z_][a-z0-9_-]{0,31}$`, not `root`) and password (twice, not echoed,

@@ -40,7 +40,8 @@ Full list: [docs/OPEN-PROBLEMS.md](docs/OPEN-PROBLEMS.md).
 
 ## Next steps
 
-1. #85: the installer's release from a URL, first after beta3. Then #86, #87.
+1. #86, #87. Of #85 the release from a URL is done; an install from a URL
+   (#68) belongs to the next release's gate on the Cubi.
 2. The ADR-044 decisions session: the list in its notes of 2026-12-05 and
    2026-12-25. Then WG1 again in the final shape, WG2 and WG7.
 3. Post-release backlog: per-VM vCPU and memory limits, `make-release.sh`'s
@@ -53,4 +54,4 @@ Full list: [docs/OPEN-PROBLEMS.md](docs/OPEN-PROBLEMS.md).
   passwords), `vm_win_w3_odt`, `vm_app_gw_w2b`, `vm_gw_w3_home`,
   `secrets/w3/`, `/var/lib/katmate-dev/w3/`, `~/katmate-dev/{w2,w3,w3b,w3c,w3d,w3e}/`,
   `~/katmate-iso/dev/`.
-- **To decide:** linger for `host` on MINIS (since 2026-10-01).
+- **To decide:** linger for `host` on MINIS: it is on; keep it? (since 2026-10-01)
