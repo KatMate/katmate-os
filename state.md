@@ -3,7 +3,7 @@
 Early days (everything up to the first public release, session records
 included): <https://github.com/KatMate/katmate-os/tree/v0.2.0-alpha2>
 
-**Last updated:** 2026-12-31 · **Milestone:** v0.2 — `v0.2.0-beta3` published (prerelease)
+**Last updated:** 2027-01-01 · **Milestone:** v0.2 — `v0.2.0-beta3` published (prerelease)
 
 This file is rewritten, not appended, at the end of every session, and stays
 under ~50 lines. Permanent material lives in [docs/INVARIANTS.md](docs/INVARIANTS.md),
@@ -17,8 +17,9 @@ and [docs/DECISIONS.md](docs/DECISIONS.md).
   3 min 10 s (353 MB), and a cable pulled for a minute was waited out. The
   medium is valid until 2027-04-02 (`iso.sh` refuses from about 2027-02-01).
   `v0.2.0-beta2` failed B1 and stays unpublished.
-- **`v0.2.0-beta` stays on GitHub** with a line that its medium expired on
-  2026-12-31.
+- **`v0.2.0-beta`'s release is deleted from GitHub** (2027-01-01); its signed
+  tag stays. The rule that a new release deletes the previous one stands
+  ([docs/DEV-ENV.md](docs/DEV-ENV.md), *Release run*).
 - **Windows (the release after next):** w3e closed Phase B on `vm_win_w3`
   ([ADR-044](docs/adr/ADR-044.md)'s note of 2026-12-25). RDP on the link, the
   pinned certificate, the allow-list and the inbox devices hold. The stop does
@@ -52,8 +53,4 @@ Full list: [docs/OPEN-PROBLEMS.md](docs/OPEN-PROBLEMS.md).
   passwords), `vm_win_w3_odt`, `vm_app_gw_w2b`, `vm_gw_w3_home`,
   `secrets/w3/`, `/var/lib/katmate-dev/w3/`, `~/katmate-dev/{w2,w3,w3b,w3c,w3d,w3e}/`,
   `~/katmate-iso/dev/`.
-- **MINIS, no longer needed, removal waits on the operator:**
-  `~/katmate-dev/{cu6/prev,cu7,l71}/`, the beta2 set (`~/release-v0.2.0-beta2/`).
-- **To decide:** linger for `host` on MINIS (since 2026-10-01); whether
-  [docs/DEV-ENV.md](docs/DEV-ENV.md) keeps the rule that a new release deletes
-  the previous one.
+- **To decide:** linger for `host` on MINIS (since 2026-10-01).

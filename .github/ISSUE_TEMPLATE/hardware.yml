@@ -13,7 +13,7 @@ body:
     attributes:
       label: Release
       description: The tag in the name of the ISO or the release archive.
-      placeholder: v0.2.0-beta
+      placeholder: v0.2.0-beta3
     validations:
       required: true
   - type: dropdown

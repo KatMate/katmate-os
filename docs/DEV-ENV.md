@@ -328,8 +328,8 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
       (above); an installed host's login path is inferred until B1.
     - **Cleanup:** every test artefact removed; LVs, state directories, pool
       percentages, `cid next` and slots back to the baseline.
-      `~/katmate-dev/cu7/` (scripts, outputs, `prev/`) is kept until the
-      release run.
+      `~/katmate-dev/cu7/` (scripts, outputs, `prev/`) is on the Acer since
+      2027-01-01: `~/Claude.assistent/rel4/minis-old/cu7/`.
   - **Layer rebuild and delta renewal (l71, `d058391`; ADR-045).** Test
     record, MINIS, 2026-11-30, on the two-package test layer `l71t` (reports
     outside the repository):
@@ -353,7 +353,8 @@ netVM) · `20–99` fixed persistent AppVMs · `≥100` disposable pool. Applied
       (0.03 % of 700 GiB), two coexisting at that extra cost; a fresh delta
       196768 B, about 1.5 MiB written by one boot. The five release
       instances started through the backing check unchanged.
-    - `~/katmate-dev/l71/` is kept until the release run.
+    - `~/katmate-dev/l71/` is on the Acer since 2027-01-01:
+      `~/Claude.assistent/rel4/minis-old/l71/`.
   - **`katmate-alloc slot hold|unhold <netvm> <slot> <holder> <link_id>`**
     (cu6), for reserved slots only; `claim`, `find` and `release` refuse a
     match on a reserved slot, and `katmate-generate-env` refuses an instance
@@ -418,6 +419,8 @@ sudo /usr/lib/katmate/katmate-alloc slot unhold netvm 06 builder_LAYER 206
 
 Written for `v0.2.0-beta` (rel1, 2026-10-23) and corrected by its run (rel2,
 rel3, 2026-10-23 to 2026-10-30); for another tag, replace the tag throughout.
+`<tag>` and `<notes-file>` are placeholders, to be filled in before running the
+command.
 The release set and its signing: [ADR-020](adr/ADR-020.md) and
 [ADR-042](adr/ADR-042.md), revision notes of 2026-10-23.
 `tools/make-release.sh` prints step 3 itself, for the paths of its run. The
@@ -533,14 +536,14 @@ The upload took about two hours on the lab's LTE uplink.
 rsync -a --partial --progress host@10.3.1.171:/home/host/release-v0.2.0-beta/out/ ~/release-v0.2.0-beta/out/
 cd ~/release-v0.2.0-beta/out && cmp SHA256SUMS ../SHA256SUMS && sha256sum -c SHA256SUMS && cp ../SHA256SUMS.asc . && gpg --verify SHA256SUMS.asc SHA256SUMS
 cd ~/katmate-os && git push origin v0.2.0-beta
-gh release create v0.2.0-beta --repo KatMate/katmate-os --verify-tag --draft --prerelease --title "KatMate OS v0.2.0-beta" --notes-file ~/Claude.assistent/beta-notes.md ~/release-v0.2.0-beta/out/*
+gh release create <tag> --repo KatMate/katmate-os --verify-tag --draft --prerelease --title "KatMate OS <tag>" --notes-file <notes-file> ~/release-<tag>/out/*
 ```
 
 Then compare each asset's `digest` with `SHA256SUMS` before publishing:
 
 ```
-gh api repos/KatMate/katmate-os/releases --jq '.[] | select(.tag_name=="v0.2.0-beta") | "draft=\(.draft) assets=\(.assets|length)", (.assets[] | "\(.digest) \(.size) \(.name) \(.state)")'
-gh api -X PATCH repos/KatMate/katmate-os/releases/(gh api repos/KatMate/katmate-os/releases --jq '.[] | select(.tag_name=="v0.2.0-beta") | .id') -F draft=false
+gh api repos/KatMate/katmate-os/releases --jq '.[] | select(.tag_name=="<tag>") | "draft=\(.draft) assets=\(.assets|length)", (.assets[] | "\(.digest) \(.size) \(.name) \(.state)")'
+gh api -X PATCH repos/KatMate/katmate-os/releases/(gh api repos/KatMate/katmate-os/releases --jq '.[] | select(.tag_name=="<tag>") | .id') -F draft=false
 ```
 
 `gh release edit --draft=false` returned HTTP 500 for `v0.2.0-beta`; the
